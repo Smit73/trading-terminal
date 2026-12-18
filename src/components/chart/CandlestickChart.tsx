@@ -13,6 +13,7 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useActiveAccountView } from "@/hooks/useActiveAccountView";
 import {
   computeInitialVisibleLogicalRange,
   getCandleSnapshotWindow,
@@ -31,7 +32,6 @@ import {
   parseDecimal,
   parsePositiveDecimal,
 } from "@/lib/math/precision";
-import { useAccountStore } from "@/stores/account-store";
 import { useMarketStore } from "@/stores/market-store";
 
 const SPARSE_BAR_THRESHOLD = 20;
@@ -66,14 +66,14 @@ export function CandlestickChart() {
   const activeInterval = useMarketStore((s) => s.activeInterval);
   const marketDataSource = useMarketStore((s) => s.marketDataSource);
   const isReadOnlyMainnet = useMarketStore((s) => s.isReadOnlyMainnet);
+  const isDemoMode = useMarketStore((s) => s.isDemoMode);
   const setActiveInterval = useMarketStore((s) => s.setActiveInterval);
   const setMarketDataSource = useMarketStore((s) => s.setMarketDataSource);
+  const setDemoMode = useMarketStore((s) => s.setDemoMode);
   const activeMarket = useMarketStore((s) => s.byCoin[s.activeCoin]);
   const markPx = useMarketStore((s) => s.contextsByCoin[s.activeCoin]?.markPx);
 
-  const accountAddress = useAccountStore((s) => s.address);
-  const clearinghouseState = useAccountStore((s) => s.clearinghouseState);
-  const openOrders = useAccountStore((s) => s.openOrders);
+  const { address: accountAddress, clearinghouseState, openOrders } = useActiveAccountView();
 
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -334,7 +334,8 @@ export function CandlestickChart() {
     };
   }, [activeCoin, activeInterval, marketDataSource]);
 
-  // Deterministically synchronize Entry, Liquidation, and Open Order price lines (hidden in Read-Only Mainnet mode).
+  // Deterministically synchronize Entry, Liquidation, and Open Order price lines.
+  // Explicitly clears all active lines immediately on coin, timeframe, account, or Demo Mode toggle.
   useEffect(() => {
     const series = seriesRef.current;
     if (!series) return;
@@ -435,6 +436,7 @@ export function CandlestickChart() {
     clearinghouseState,
     openOrders,
     isReadOnlyMainnet,
+    isDemoMode,
   ]);
 
   const showEmptyOverlay = !isLoading && !chartError && loadedBarCount === 0;
@@ -499,7 +501,12 @@ export function CandlestickChart() {
             </div>
           ) : (
             <span className="text-[#657084]">
-              {activeCoin}-PERP · {isReadOnlyMainnet ? "Mainnet Data (View Only)" : "Live Candles"}
+              {activeCoin}-PERP ·{" "}
+              {isDemoMode
+                ? "Paper Demo · Live Mainnet"
+                : isReadOnlyMainnet
+                  ? "Mainnet Data (View Only)"
+                  : "Live Candles"}
             </span>
           )}
         </div>
@@ -526,13 +533,22 @@ export function CandlestickChart() {
               timeframes.
             </p>
             {isTestnetExecution && marketDataSource === "testnet" ? (
-              <button
-                type="button"
-                onClick={() => setMarketDataSource("mainnet")}
-                className="rounded-lg border border-sky-500/40 bg-sky-500/12 px-3 py-1.5 text-[11px] font-semibold text-sky-300 transition hover:bg-sky-500/20"
-              >
-                Switch to Mainnet Data (View Only)
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDemoMode(true)}
+                  className="rounded-lg border border-violet-400/45 bg-violet-500/15 px-3 py-1.5 text-[11px] font-semibold text-violet-200 transition hover:bg-violet-500/25"
+                >
+                  Try Demo Mode ($10,000 paper)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMarketDataSource("mainnet")}
+                  className="rounded-lg border border-sky-500/40 bg-sky-500/12 px-3 py-1.5 text-[11px] font-semibold text-sky-300 transition hover:bg-sky-500/20"
+                >
+                  Switch to Mainnet Data (View Only)
+                </button>
+              </div>
             ) : null}
           </div>
         ) : null}

@@ -13,8 +13,10 @@ import {
   parsePositiveDecimal,
 } from "@/lib/math/precision";
 import { sessionAgentManager } from "@/lib/wallet/session-agent";
+import { useDemoStore } from "@/stores/demo-store";
 import { useMarketStore } from "@/stores/market-store";
 import { useSessionStore } from "@/stores/session-store";
+import { useTicketStore } from "@/stores/ticket-store";
 import { MarketSelector } from "./MarketSelector";
 
 function truncateAddress(addr: string): string {
@@ -33,8 +35,8 @@ function formatCompactUsd(raw: string | undefined): string {
 
 /**
  * Minimalist dark terminal top bar featuring dynamic core perp Market Selector, live
- * mark/24h/funding/volume stats, Testnet/Mainnet badge, OrderBook toggle, 1-Click Session
- * status pill, and custom EIP-6963 Wallet Connect controls.
+ * mark/24h/funding/volume stats, Testnet / Mainnet View-Only / Paper Demo ($10,000) controls,
+ * OrderBook toggle, 1-Click Session pill, and custom EIP-6963 Wallet Connect controls.
  */
 export function TopBar() {
   const { isTestnet } = getHyperliquidConfig();
@@ -44,7 +46,9 @@ export function TopBar() {
   const activeCoin = useMarketStore((s) => s.activeCoin);
   const marketDataSource = useMarketStore((s) => s.marketDataSource);
   const isReadOnlyMainnet = useMarketStore((s) => s.isReadOnlyMainnet);
+  const isDemoMode = useMarketStore((s) => s.isDemoMode);
   const setMarketDataSource = useMarketStore((s) => s.setMarketDataSource);
+  const setDemoMode = useMarketStore((s) => s.setDemoMode);
   const market = useMarketStore((s) => s.byCoin[s.activeCoin]);
   const ctx = useMarketStore((s) => s.contextsByCoin[s.activeCoin]);
   const wsStatus = useMarketStore((s) => s.wsStatus);
@@ -52,6 +56,8 @@ export function TopBar() {
   const toggleOrderBook = useMarketStore((s) => s.toggleOrderBook);
 
   const activeSession = useSessionStore((s) => s.activeSession);
+  const resetPaperAccount = useDemoStore((s) => s.resetPaperAccount);
+  const pushAlert = useTicketStore((s) => s.pushAlert);
 
   const [walletModalOpen, setWalletModalOpen] = useState(false);
 
@@ -77,7 +83,7 @@ export function TopBar() {
       : undefined;
 
   const handleOpenAgentApproval = () => {
-    if (!address) return;
+    if (!address || isDemoMode) return;
     const prepared = sessionAgentManager.preparePendingSession(address);
     useSessionStore.getState().setPendingSession(prepared);
   };
@@ -93,17 +99,26 @@ export function TopBar() {
     disconnect();
   };
 
+  const handleResetPaperBalance = () => {
+    resetPaperAccount();
+    pushAlert("info", "Paper Demo balance reset to $10,000.00 (all positions & orders cleared).");
+  };
+
   return (
     <>
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#181f2e] bg-[#0b0e14] px-4 py-2">
-        <div className="flex flex-wrap items-center gap-3">
-          {/* Brand + Network Badge + Read-Only Mainnet Data Toggle */}
-          <div className="flex items-center gap-2 pr-1">
+      <header className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#181f2e] bg-[#0b0e14] px-3.5 py-2">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Brand + Active Mode Badge */}
+          <div className="flex items-center gap-2 pr-0.5">
             <div className="flex h-6 w-6 items-center justify-center rounded-md bg-emerald-500/15 text-xs font-bold text-emerald-400">
               P
             </div>
             <span className="text-sm font-semibold tracking-tight text-[#eef2f8]">perps-ui</span>
-            {isReadOnlyMainnet ? (
+            {isDemoMode ? (
+              <span className="rounded border border-violet-400/50 bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-violet-200">
+                PAPER DEMO
+              </span>
+            ) : isReadOnlyMainnet ? (
               <span className="rounded border border-sky-500/45 bg-sky-500/12 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-sky-300">
                 MAINNET DATA · VIEW ONLY
               </span>
@@ -120,43 +135,72 @@ export function TopBar() {
             )}
           </div>
 
-          {isTestnet ? (
-            <div
-              className="flex items-center rounded-lg border border-[#1d2536] bg-[#0e121b] p-0.5 text-[11px]"
-              role="group"
-              aria-label="Market data feed source"
+          {/* Network & 1-Click Paper Demo Mode Switcher */}
+          <div
+            className="flex items-center rounded-lg border border-[#1d2536] bg-[#0e121b] p-0.5 text-[11px]"
+            role="group"
+            aria-label="Trading and market data mode"
+          >
+            {isTestnet ? (
+              <>
+                <button
+                  type="button"
+                  aria-pressed={!isDemoMode && marketDataSource === "testnet"}
+                  onClick={() => setMarketDataSource("testnet")}
+                  className={`rounded-md px-2 py-1 font-medium transition ${
+                    !isDemoMode && marketDataSource === "testnet"
+                      ? "bg-amber-500/15 text-amber-300"
+                      : "text-[#7d8799] hover:text-[#cfd7e6]"
+                  }`}
+                >
+                  Testnet
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={!isDemoMode && marketDataSource === "mainnet"}
+                  onClick={() => setMarketDataSource("mainnet")}
+                  className={`rounded-md px-2 py-1 font-medium transition ${
+                    !isDemoMode && marketDataSource === "mainnet"
+                      ? "bg-sky-500/20 text-sky-300"
+                      : "text-[#7d8799] hover:text-[#cfd7e6]"
+                  }`}
+                >
+                  Mainnet (View)
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                aria-pressed={!isDemoMode}
+                onClick={() => setDemoMode(false)}
+                className={`rounded-md px-2 py-1 font-medium transition ${
+                  !isDemoMode
+                    ? "bg-rose-500/15 text-rose-300"
+                    : "text-[#7d8799] hover:text-[#cfd7e6]"
+                }`}
+              >
+                Mainnet Live
+              </button>
+            )}
+            <button
+              type="button"
+              aria-pressed={isDemoMode}
+              onClick={() => setDemoMode(!isDemoMode)}
+              className={`rounded-md px-2 py-1 font-medium transition ${
+                isDemoMode
+                  ? "bg-violet-500/25 text-violet-200"
+                  : "text-violet-300/80 hover:bg-violet-500/10 hover:text-violet-200"
+              }`}
+              title="1-click client-side $10,000 paper trading against live Mainnet feeds (zero wallet required)"
             >
-              <button
-                type="button"
-                aria-pressed={marketDataSource === "testnet"}
-                onClick={() => setMarketDataSource("testnet")}
-                className={`rounded-md px-2 py-1 font-medium transition ${
-                  marketDataSource === "testnet"
-                    ? "bg-amber-500/15 text-amber-300"
-                    : "text-[#7d8799] hover:text-[#cfd7e6]"
-                }`}
-              >
-                Testnet
-              </button>
-              <button
-                type="button"
-                aria-pressed={marketDataSource === "mainnet"}
-                onClick={() => setMarketDataSource("mainnet")}
-                className={`rounded-md px-2 py-1 font-medium transition ${
-                  marketDataSource === "mainnet"
-                    ? "bg-sky-500/20 text-sky-300"
-                    : "text-[#7d8799] hover:text-[#cfd7e6]"
-                }`}
-              >
-                Mainnet Data (View Only)
-              </button>
-            </div>
-          ) : null}
+              Demo Mode ($10,000 paper)
+            </button>
+          </div>
 
           <MarketSelector />
 
           {/* Live Market Stats Strip */}
-          <div className="hidden items-center gap-5 border-l border-[#181f2e] pl-4 md:flex">
+          <div className="hidden items-center gap-4 border-l border-[#181f2e] pl-3.5 md:flex">
             <div className="flex flex-col">
               <span className="text-[10px] text-[#6d7789]">Mark</span>
               <span className="font-mono-num text-sm font-semibold text-[#eef2f8]">
@@ -203,14 +247,14 @@ export function TopBar() {
               </span>
             </div>
 
-            <div className="hidden flex-col lg:flex">
+            <div className="hidden flex-col xl:flex">
               <span className="text-[10px] text-[#6d7789]">24h Volume</span>
               <span className="font-mono-num text-xs text-[#cfd7e6]">
                 {formatCompactUsd(ctx?.dayNtlVlm)}
               </span>
             </div>
 
-            <div className="hidden flex-col xl:flex">
+            <div className="hidden flex-col 2xl:flex">
               <span className="text-[10px] text-[#6d7789]">Open Interest</span>
               <span className="font-mono-num text-xs text-[#cfd7e6]">
                 {formatCompactUsd(oiUsd)}
@@ -219,11 +263,11 @@ export function TopBar() {
           </div>
         </div>
 
-        {/* Right Controls: WS Health, Book Toggle, 1-Click Session, Wallet */}
+        {/* Right Controls: WS Health, Book Toggle, Demo Reset OR Wallet Controls */}
         <div className="flex items-center gap-2">
           <div
             className="hidden items-center gap-1.5 rounded-md border border-[#181f2e] bg-[#0e121b] px-2 py-1 text-[11px] text-[#8a94a6] sm:flex"
-            title={`Hyperliquid ${marketDataSource === "mainnet" ? "Mainnet (View Only)" : "Testnet"} WebSocket (${activeCoin})`}
+            title={`Hyperliquid ${isDemoMode ? "Mainnet Live Feed (Paper Demo)" : marketDataSource === "mainnet" ? "Mainnet (View Only)" : "Testnet"} WebSocket (${activeCoin})`}
           >
             <span
               className={`h-1.5 w-1.5 rounded-full ${
@@ -251,7 +295,17 @@ export function TopBar() {
             <span className="hidden sm:inline">Book</span>
           </button>
 
-          {isConnected && address ? (
+          {isDemoMode ? (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleResetPaperBalance}
+                className="rounded-lg border border-violet-400/40 bg-violet-500/15 px-2.5 py-1.5 text-xs font-semibold text-violet-200 transition hover:bg-violet-500/25"
+              >
+                Reset $10,000 Balance
+              </button>
+            </div>
+          ) : isConnected && address ? (
             <>
               {activeSession ? (
                 <div className="flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-xs text-emerald-300">

@@ -4,17 +4,20 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { WagmiProvider, useConnection } from "wagmi";
 import { getInfoClient } from "@/lib/hyperliquid/clients";
+import { getHyperliquidConfig, shouldAutoEnableDemoMode } from "@/lib/hyperliquid/config";
 import { metaAndAssetCtxsSchema } from "@/lib/hyperliquid/schemas";
 import { buildCorePerpUniverse } from "@/lib/hyperliquid/universe";
 import { hyperliquidWsManager } from "@/lib/hyperliquid/ws-manager";
 import { sessionAgentManager } from "@/lib/wallet/session-agent";
 import { createPerpsWagmiConfig } from "@/lib/wallet/wagmi";
+import { useDemoStore } from "@/stores/demo-store";
 import { useMarketStore } from "@/stores/market-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useTicketStore } from "@/stores/ticket-store";
 
 /**
  * Bootstraps core Hyperliquid perp universe metadata, manages WebSocket lifecycles,
+ * wires external Zustand tick evaluation for Paper Demo Mode (outside React render loops),
  * and enforces strict ephemeral session-agent teardown on wallet disconnect or account switch.
  */
 function TerminalBootstrap() {
@@ -23,6 +26,53 @@ function TerminalBootstrap() {
   const marketDataSource = useMarketStore((s) => s.marketDataSource);
   const activeMarket = useMarketStore((s) => s.byCoin[s.activeCoin]);
   const prevAddressRef = useRef<string | null>(null);
+
+  // Auto-enable Paper Demo Mode only when `?demo=1` or `NEXT_PUBLIC_DEFAULT_DEMO_MODE=true`.
+  useEffect(() => {
+    const config = getHyperliquidConfig();
+    const shouldEnable = shouldAutoEnableDemoMode({
+      search: window.location.search,
+      defaultDemoMode: config.defaultDemoMode,
+    });
+    if (shouldEnable) {
+      useMarketStore.getState().setDemoMode(true);
+    }
+  }, []);
+
+  // External Zustand market-tick subscriber evaluating Demo resting limits, TP/SL, and liquidations
+  // strictly outside React render loops so high-frequency Mainnet ticks never re-render AppProviders.
+  useEffect(() => {
+    return useMarketStore.subscribe((state, prevState) => {
+      if (!state.isDemoMode) {
+        return;
+      }
+      const ctxChanged = state.contextsByCoin !== prevState.contextsByCoin;
+      const bookChanged = state.l2Book !== prevState.l2Book;
+      if (!ctxChanged && !bookChanged) {
+        return;
+      }
+
+      const activeBook = state.l2Book
+        ? {
+            coin: state.l2Book.coin,
+            bestBidPx: state.l2Book.levels[0][0]?.px,
+            bestAskPx: state.l2Book.levels[1][0]?.px,
+          }
+        : undefined;
+
+      const events = useDemoStore.getState().processMarketTick({
+        contextsByCoin: state.contextsByCoin,
+        activeBook,
+      });
+
+      if (events.length > 0) {
+        const pushAlert = useTicketStore.getState().pushAlert;
+        for (const ev of events) {
+          pushAlert(ev.severity, ev.message, ev.persistent);
+        }
+      }
+    });
+  }, []);
 
   // Sync in-memory session agent public metadata into Zustand + wipe on page unload.
   useEffect(() => {
@@ -122,7 +172,7 @@ function TerminalBootstrap() {
 
 /**
  * Root client providers wiring Wagmi (zero external RPC polling), React Query, and
- * Hyperliquid market/account/session lifecycles.
+ * Hyperliquid market/account/demo/session lifecycles.
  */
 export function AppProviders({ children }: { children: ReactNode }) {
   const [wagmiConfig] = useState(() => createPerpsWagmiConfig());

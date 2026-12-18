@@ -1,8 +1,8 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { useConnection } from "wagmi";
 import { AlertTriangleIcon, ChevronDownIcon, LockIcon } from "@/components/icons/Icons";
+import { useActiveAccountView } from "@/hooks/useActiveAccountView";
 import { useTradingExecution } from "@/hooks/useTradingExecution";
 import { evaluateBuilderAttachment } from "@/lib/hyperliquid/builder";
 import { getHyperliquidConfig } from "@/lib/hyperliquid/config";
@@ -25,7 +25,7 @@ import {
   type QuickSizePercent,
 } from "@/lib/math/preview";
 import { clampSlippagePct } from "@/lib/math/slippage";
-import { useAccountStore } from "@/stores/account-store";
+import { useDemoStore } from "@/stores/demo-store";
 import { useMarketStore } from "@/stores/market-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useTicketStore } from "@/stores/ticket-store";
@@ -40,8 +40,14 @@ const QUICK_PERCENTS: ReadonlyArray<QuickSizePercent> = [10, 25, 50, 100];
  */
 export function OrderTicket() {
   const { builder: builderConfig } = getHyperliquidConfig();
-  const { address, isConnected } = useConnection();
   const execution = useTradingExecution();
+  const {
+    address,
+    isAccountActive,
+    isDemoMode,
+    clearinghouseState: clearinghouse,
+    approvedMaxBuilderFeeTenthsBps: approvedMaxBuilderFee,
+  } = useActiveAccountView();
 
   const activeCoin = useMarketStore((s) => s.activeCoin);
   const isReadOnlyMainnet = useMarketStore((s) => s.isReadOnlyMainnet);
@@ -49,9 +55,8 @@ export function OrderTicket() {
   const market = useMarketStore((s) => s.byCoin[s.activeCoin]);
   const ctx = useMarketStore((s) => s.contextsByCoin[s.activeCoin]);
 
-  const clearinghouse = useAccountStore((s) => s.clearinghouseState);
-  const approvedMaxBuilderFee = useAccountStore((s) => s.approvedMaxBuilderFeeTenthsBps);
   const activeSession = useSessionStore((s) => s.activeSession);
+  const resetPaperAccount = useDemoStore((s) => s.resetPaperAccount);
 
   const side = useTicketStore((s) => s.side);
   const orderType = useTicketStore((s) => s.orderType);
@@ -106,16 +111,16 @@ export function OrderTicket() {
     [baseSize, effectiveEntryRefPx, reduceOnly],
   );
 
-  // Builder code gating (auto-omits self-builder, reduceOnly exits, and unapproved wallets)
+  // Builder code gating (disabled in Paper Demo; auto-omits self-builder, reduceOnly exits, and unapproved wallets)
   const builderDecision = useMemo(
     () =>
       evaluateBuilderAttachment({
-        builderConfig,
-        connectedAddress: address,
+        builderConfig: isDemoMode ? null : builderConfig,
+        connectedAddress: address ?? undefined,
         approvedMaxFeeTenthsBps: approvedMaxBuilderFee,
         isExitOrCancelAction: reduceOnly,
       }),
-    [builderConfig, address, approvedMaxBuilderFee, reduceOnly],
+    [isDemoMode, builderConfig, address, approvedMaxBuilderFee, reduceOnly],
   );
 
   // Live TP/SL directional validation
@@ -174,7 +179,7 @@ export function OrderTicket() {
     setLeverage(enforced.leverage);
     setMarginMode(enforced.marginMode);
 
-    if (!isConnected || isReadOnlyMainnet) return;
+    if (!isAccountActive || isReadOnlyMainnet) return;
 
     setIsUpdatingLeverage(true);
     try {
@@ -224,8 +229,8 @@ export function OrderTicket() {
       pushAlert("warning", "Market metadata is still loading.");
       return;
     }
-    if (!isConnected) {
-      pushAlert("warning", "Connect your wallet to place orders.");
+    if (!isAccountActive) {
+      pushAlert("warning", "Connect your wallet or enable Paper Demo Mode to place orders.");
       return;
     }
 
@@ -286,8 +291,34 @@ export function OrderTicket() {
       aria-label="Order Ticket"
       className="flex w-full shrink-0 flex-col gap-3 border-t border-[#181f2e] bg-[#0b0e14] p-3 lg:w-80 lg:border-l lg:border-t-0"
     >
+      {/* Paper Demo Mode Status Card */}
+      {isDemoMode ? (
+        <div
+          role="status"
+          className="rounded-lg border border-violet-400/40 bg-violet-500/10 p-2.5 text-[11px]"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-violet-200">PAPER DEMO · $10,000 Paper</span>
+            <button
+              type="button"
+              onClick={() => {
+                resetPaperAccount();
+                pushAlert("info", "Paper Demo balance reset to $10,000.00.");
+              }}
+              className="rounded bg-violet-500/20 px-2 py-0.5 text-[10px] font-semibold text-violet-100 transition hover:bg-violet-500/35"
+            >
+              Reset $10k
+            </button>
+          </div>
+          <p className="mt-1 text-[10px] leading-snug text-[#a6b0c3]">
+            Live Mainnet prices &amp; orderbook. Client-side paper fills only—real wallet signing is
+            disabled.
+          </p>
+        </div>
+      ) : null}
+
       {/* Read-Only Mainnet Market Data Lock Banner */}
-      {isReadOnlyMainnet ? (
+      {!isDemoMode && isReadOnlyMainnet ? (
         <div
           role="status"
           className="rounded-lg border border-sky-500/40 bg-sky-500/10 p-2.5 text-[11px]"
@@ -313,7 +344,7 @@ export function OrderTicket() {
       ) : null}
 
       {/* Non-blocking 1-Click Builder Fee Banner */}
-      {!isReadOnlyMainnet && builderConfig && builderDecision.showApprovalBanner ? (
+      {!isDemoMode && !isReadOnlyMainnet && builderConfig && builderDecision.showApprovalBanner ? (
         <BuilderFeeBanner builderConfig={builderConfig} />
       ) : null}
 
@@ -624,18 +655,22 @@ export function OrderTicket() {
           <span className="text-[#6d7789]">Signing Mode</span>
           <span
             className={
-              isReadOnlyMainnet
-                ? "text-sky-300"
-                : activeSession
-                  ? "text-emerald-400"
-                  : "text-[#8a94a6]"
+              isDemoMode
+                ? "text-violet-300"
+                : isReadOnlyMainnet
+                  ? "text-sky-300"
+                  : activeSession
+                    ? "text-emerald-400"
+                    : "text-[#8a94a6]"
             }
           >
-            {isReadOnlyMainnet
-              ? "Disabled (View Only)"
-              : activeSession
-                ? "1-Click Session Agent"
-                : "Main Wallet Prompt"}
+            {isDemoMode
+              ? "Paper Engine (No Wallet)"
+              : isReadOnlyMainnet
+                ? "Disabled (View Only)"
+                : activeSession
+                  ? "1-Click Session Agent"
+                  : "Main Wallet Prompt"}
           </span>
         </div>
       </div>
@@ -646,7 +681,7 @@ export function OrderTicket() {
         disabled={
           isReadOnlyMainnet ||
           isSubmitting ||
-          !isConnected ||
+          !isAccountActive ||
           !market ||
           !notionalCheck.valid ||
           !tpslValidation.valid
@@ -662,11 +697,13 @@ export function OrderTicket() {
       >
         {isReadOnlyMainnet
           ? "View Only — Order Submission Disabled"
-          : !isConnected
+          : !isAccountActive
             ? "Connect Wallet to Trade"
             : isSubmitting
               ? "Submitting..."
-              : `${isLong ? "Long" : "Short"} ${activeCoin}-PERP`}
+              : isDemoMode
+                ? `Paper ${isLong ? "Long" : "Short"} ${activeCoin}-PERP`
+                : `${isLong ? "Long" : "Short"} ${activeCoin}-PERP`}
       </button>
     </aside>
   );

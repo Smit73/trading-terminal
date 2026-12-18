@@ -2,12 +2,11 @@
 
 import Decimal from "decimal.js";
 import { useMemo, useState } from "react";
-import { useConnection } from "wagmi";
+import { useActiveAccountView } from "@/hooks/useActiveAccountView";
 import { useTradingExecution } from "@/hooks/useTradingExecution";
 import { buildClosePositionPayload } from "@/lib/math/order-builder";
-import { formatDisplayNumber, parseDecimal } from "@/lib/math/precision";
+import { deriveChartPriceFormat, formatDisplayNumber, parseDecimal } from "@/lib/math/precision";
 import { computeUnrealizedPnlPct } from "@/lib/math/preview";
-import { useAccountStore } from "@/stores/account-store";
 import { useMarketStore } from "@/stores/market-store";
 import { useTicketStore } from "@/stores/ticket-store";
 
@@ -19,13 +18,15 @@ type AccountTab = "positions" | "orders" | "fills";
  * by builder fee approval state.
  */
 export function AccountDrawer() {
-  const { isConnected } = useConnection();
   const execution = useTradingExecution();
-
-  const clearinghouse = useAccountStore((s) => s.clearinghouseState);
-  const openOrders = useAccountStore((s) => s.openOrders);
-  const fills = useAccountStore((s) => s.fills);
-  const isLoading = useAccountStore((s) => s.isLoadingAccount);
+  const {
+    isAccountActive,
+    isDemoMode,
+    clearinghouseState: clearinghouse,
+    openOrders,
+    fills,
+    isLoadingAccount: isLoading,
+  } = useActiveAccountView();
 
   const byCoin = useMarketStore((s) => s.byCoin);
   const contextsByCoin = useMarketStore((s) => s.contextsByCoin);
@@ -188,6 +189,11 @@ export function AccountDrawer() {
 
         {/* Account Margin Summary */}
         <div className="font-mono-num flex flex-wrap items-center gap-4 text-[11px] text-[#8a94a6]">
+          {isDemoMode ? (
+            <span className="rounded border border-violet-400/40 bg-violet-500/15 px-1.5 py-0.5 font-sans text-[10px] font-semibold tracking-wider text-violet-200">
+              PAPER
+            </span>
+          ) : null}
           <span>
             Equity{" "}
             <strong className="font-medium text-[#eef2f8]">
@@ -221,9 +227,10 @@ export function AccountDrawer() {
 
       {/* Tab Content */}
       <div className="flex-1 overflow-x-auto">
-        {!isConnected ? (
+        {!isAccountActive ? (
           <div className="flex h-36 items-center justify-center text-xs text-[#6d7789]">
-            Connect your EVM wallet to view live Hyperliquid positions, open orders, and fills.
+            Connect your EVM wallet or click Demo Mode ($10,000 paper) above to view positions, open
+            orders, and fills.
           </div>
         ) : isLoading && !clearinghouse ? (
           <div className="flex h-36 items-center justify-center text-xs text-[#6d7789]">
@@ -256,6 +263,7 @@ export function AccountDrawer() {
                   const pnlPct = computeUnrealizedPnlPct(pos.unrealizedPnl, pos.marginUsed);
                   const markPx = contextsByCoin[pos.coin]?.markPx;
                   const szDec = byCoin[pos.coin]?.szDecimals ?? 4;
+                  const pxDec = deriveChartPriceFormat(markPx ?? pos.entryPx, szDec).precision;
 
                   return (
                     <tr key={pos.coin} className="hover:bg-[#101520]">
@@ -284,13 +292,15 @@ export function AccountDrawer() {
                         {formatDisplayNumber(sziDec.abs().toFixed(), Math.min(4, szDec))} {pos.coin}
                       </td>
                       <td className="font-mono-num px-3 py-2 text-right text-[#cfd7e6]">
-                        ${formatDisplayNumber(pos.entryPx, 2)}
+                        ${formatDisplayNumber(pos.entryPx, pxDec)}
                       </td>
                       <td className="font-mono-num px-3 py-2 text-right text-[#cfd7e6]">
-                        {markPx ? `$${formatDisplayNumber(markPx, 2)}` : "—"}
+                        {markPx ? `$${formatDisplayNumber(markPx, pxDec)}` : "—"}
                       </td>
                       <td className="font-mono-num px-3 py-2 text-right text-amber-300">
-                        {pos.liquidationPx ? `$${formatDisplayNumber(pos.liquidationPx, 2)}` : "—"}
+                        {pos.liquidationPx
+                          ? `$${formatDisplayNumber(pos.liquidationPx, pxDec)}`
+                          : "—"}
                       </td>
                       <td
                         className={`font-mono-num px-3 py-2 text-right font-medium ${
@@ -340,61 +350,68 @@ export function AccountDrawer() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#141a26]">
-                {openOrders.map((order) => (
-                  <tr key={order.oid} className="hover:bg-[#101520]">
-                    <td className="px-4 py-2">
-                      <button
-                        type="button"
-                        onClick={() => setActiveCoin(order.coin)}
-                        className="font-semibold text-[#eef2f8] hover:text-emerald-300"
-                      >
-                        {order.coin}-PERP
-                      </button>
-                    </td>
-                    <td className="px-3 py-2 text-[#cfd7e6]">{order.orderType}</td>
-                    <td className="px-3 py-2">
-                      <span
-                        className={`font-semibold ${
-                          order.side === "B" ? "text-emerald-400" : "text-rose-400"
-                        }`}
-                      >
-                        {order.side === "B" ? "Buy" : "Sell"}
-                      </span>
-                    </td>
-                    <td className="font-mono-num px-3 py-2 text-right text-[#eef2f8]">
-                      {order.isTrigger
-                        ? `Trig $${formatDisplayNumber(order.triggerPx, 2)}`
-                        : `$${formatDisplayNumber(order.limitPx, 2)}`}
-                    </td>
-                    <td className="font-mono-num px-3 py-2 text-right text-[#cfd7e6]">
-                      {order.sz} {order.coin}
-                    </td>
-                    <td className="px-3 py-2">
-                      {order.reduceOnly ? (
-                        <span className="rounded bg-[#1a2336] px-1.5 py-0.5 text-[10px] text-[#9ca6b8]">
-                          Reduce-Only
+                {openOrders.map((order) => {
+                  const szDec = byCoin[order.coin]?.szDecimals ?? 4;
+                  const pxDec = deriveChartPriceFormat(
+                    order.isTrigger ? order.triggerPx : order.limitPx,
+                    szDec,
+                  ).precision;
+                  return (
+                    <tr key={order.oid} className="hover:bg-[#101520]">
+                      <td className="px-4 py-2">
+                        <button
+                          type="button"
+                          onClick={() => setActiveCoin(order.coin)}
+                          className="font-semibold text-[#eef2f8] hover:text-emerald-300"
+                        >
+                          {order.coin}-PERP
+                        </button>
+                      </td>
+                      <td className="px-3 py-2 text-[#cfd7e6]">{order.orderType}</td>
+                      <td className="px-3 py-2">
+                        <span
+                          className={`font-semibold ${
+                            order.side === "B" ? "text-emerald-400" : "text-rose-400"
+                          }`}
+                        >
+                          {order.side === "B" ? "Buy" : "Sell"}
                         </span>
-                      ) : (
-                        <span className="text-[#657084]">{order.tif ?? "—"}</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-2 text-right">
-                      <button
-                        type="button"
-                        disabled={isReadOnlyMainnet || cancelingOid === order.oid}
-                        title={
-                          isReadOnlyMainnet
-                            ? "Switch back to Testnet Trading to cancel orders"
-                            : undefined
-                        }
-                        onClick={() => void handleCancelOrder(order.coin, order.oid)}
-                        className="rounded-md border border-[#2a344b] bg-[#141b29] px-2.5 py-1 text-[11px] font-medium text-[#cfd7e6] transition hover:border-rose-500/40 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-45"
-                      >
-                        {cancelingOid === order.oid ? "Canceling..." : "Cancel"}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="font-mono-num px-3 py-2 text-right text-[#eef2f8]">
+                        {order.isTrigger
+                          ? `Trig $${formatDisplayNumber(order.triggerPx, pxDec)}`
+                          : `$${formatDisplayNumber(order.limitPx, pxDec)}`}
+                      </td>
+                      <td className="font-mono-num px-3 py-2 text-right text-[#cfd7e6]">
+                        {order.sz} {order.coin}
+                      </td>
+                      <td className="px-3 py-2">
+                        {order.reduceOnly ? (
+                          <span className="rounded bg-[#1a2336] px-1.5 py-0.5 text-[10px] text-[#9ca6b8]">
+                            Reduce-Only
+                          </span>
+                        ) : (
+                          <span className="text-[#657084]">{order.tif ?? "—"}</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-2 text-right">
+                        <button
+                          type="button"
+                          disabled={isReadOnlyMainnet || cancelingOid === order.oid}
+                          title={
+                            isReadOnlyMainnet
+                              ? "Switch back to Testnet Trading to cancel orders"
+                              : undefined
+                          }
+                          onClick={() => void handleCancelOrder(order.coin, order.oid)}
+                          className="rounded-md border border-[#2a344b] bg-[#141b29] px-2.5 py-1 text-[11px] font-medium text-[#cfd7e6] transition hover:border-rose-500/40 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          {cancelingOid === order.oid ? "Canceling..." : "Cancel"}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           )
@@ -418,6 +435,8 @@ export function AccountDrawer() {
             <tbody className="divide-y divide-[#141a26]">
               {fills.map((fill) => {
                 const pnlDec = parseDecimal(fill.closedPnl) ?? new Decimal(0);
+                const szDec = byCoin[fill.coin]?.szDecimals ?? 4;
+                const pxDec = deriveChartPriceFormat(fill.px, szDec).precision;
                 return (
                   <tr key={`${String(fill.tid)}-${fill.hash}`} className="hover:bg-[#101520]">
                     <td className="font-mono-num px-4 py-2 text-[#8a94a6]">
@@ -430,7 +449,7 @@ export function AccountDrawer() {
                       </span>
                     </td>
                     <td className="font-mono-num px-3 py-2 text-right text-[#eef2f8]">
-                      ${formatDisplayNumber(fill.px, 2)}
+                      ${formatDisplayNumber(fill.px, pxDec)}
                     </td>
                     <td className="font-mono-num px-3 py-2 text-right text-[#cfd7e6]">
                       {fill.sz} {fill.coin}

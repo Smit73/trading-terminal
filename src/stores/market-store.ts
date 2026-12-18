@@ -12,10 +12,12 @@ import type { CorePerpMarket, CorePerpUniverse } from "@/lib/hyperliquid/univers
 export type WsConnectionStatus = "connecting" | "connected" | "reconnecting" | "error";
 
 interface MarketState {
-  /** Active market data feed source (`"testnet"` default; `"mainnet"` allowed for read-only viewing). */
+  /** Active market data feed source (`"testnet"` default; `"mainnet"` for View-Only or Demo Mode). */
   marketDataSource: HyperliquidNetwork;
   /** True when execution is Testnet while viewing live Mainnet market data strictly read-only. */
   isReadOnlyMainnet: boolean;
+  /** True when Client-Side Portfolio Demo Mode ($10,000 paper on live Mainnet feeds) is active. */
+  isDemoMode: boolean;
   markets: CorePerpMarket[];
   byCoin: Record<string, CorePerpMarket>;
   byAssetIndex: Record<number, CorePerpMarket>;
@@ -28,6 +30,7 @@ interface MarketState {
   universeError: string | null;
   showOrderBook: boolean;
   setMarketDataSource: (source: HyperliquidNetwork) => void;
+  setDemoMode: (enabled: boolean) => void;
   setUniverse: (universe: CorePerpUniverse, expectedSource: HyperliquidNetwork) => void;
   setUniverseError: (error: string) => void;
   updateAssetCtx: (
@@ -48,12 +51,14 @@ const initialExecutionNetwork = getHyperliquidConfig().network;
  * Zustand store holding core perpetual universe metadata and high-frequency WebSocket
  * market streams outside React render loops.
  *
- * Switching `marketDataSource` atomically clears universe indices, contexts, and L2 book
- * so Testnet and Mainnet `meta.universe` asset indices can NEVER mix.
+ * Switching `marketDataSource` (including entering/exiting Paper Demo Mode) atomically clears
+ * universe indices, contexts, and L2 book so Testnet and Mainnet `meta.universe` asset indices
+ * can NEVER mix.
  */
 export const useMarketStore = create<MarketState>((set) => ({
   marketDataSource: initialExecutionNetwork,
   isReadOnlyMainnet: false,
+  isDemoMode: false,
   markets: [],
   byCoin: {},
   byAssetIndex: {},
@@ -68,14 +73,59 @@ export const useMarketStore = create<MarketState>((set) => ({
 
   setMarketDataSource: (source) =>
     set((state) => {
-      if (state.marketDataSource === source) {
+      const executionNetwork = getHyperliquidConfig().network;
+      const nextReadOnly = isReadOnlyMainnetDataMode(executionNetwork, source);
+      const sourceChanged = state.marketDataSource !== source;
+
+      if (!sourceChanged && !state.isDemoMode && state.isReadOnlyMainnet === nextReadOnly) {
         return state;
       }
-      const executionNetwork = getHyperliquidConfig().network;
+
+      if (!sourceChanged) {
+        return {
+          isDemoMode: false,
+          isReadOnlyMainnet: nextReadOnly,
+        };
+      }
+
       return {
         marketDataSource: source,
-        isReadOnlyMainnet: isReadOnlyMainnetDataMode(executionNetwork, source),
+        isDemoMode: false,
+        isReadOnlyMainnet: nextReadOnly,
         // Atomic wipe prevents any Testnet/Mainnet asset-index or context cross-contamination.
+        markets: [],
+        byCoin: {},
+        byAssetIndex: {},
+        contextsByCoin: {},
+        l2Book: null,
+        universeLoaded: false,
+        universeError: null,
+        wsStatus: "connecting",
+      };
+    }),
+
+  setDemoMode: (enabled) =>
+    set((state) => {
+      const executionNetwork = getHyperliquidConfig().network;
+      const targetSource: HyperliquidNetwork = enabled ? "mainnet" : executionNetwork;
+      const sourceChanged = state.marketDataSource !== targetSource;
+
+      if (state.isDemoMode === enabled && !sourceChanged) {
+        return state;
+      }
+
+      if (!sourceChanged) {
+        return {
+          isDemoMode: enabled,
+          isReadOnlyMainnet: false,
+        };
+      }
+
+      return {
+        marketDataSource: targetSource,
+        isDemoMode: enabled,
+        isReadOnlyMainnet: false,
+        // Atomic wipe whenever crossing between Testnet and Mainnet feeds.
         markets: [],
         byCoin: {},
         byAssetIndex: {},
