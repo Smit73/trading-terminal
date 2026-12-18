@@ -4,7 +4,7 @@ A minimalist, non-custodial perpetual futures trading terminal built on the **Hy
 
 ## Key Features
 
-- **Testnet-First Architecture:** Defaults to Hyperliquid Testnet (`api.hyperliquid-testnet.xyz`) unless `NEXT_PUBLIC_HL_NETWORK=mainnet` is explicitly set.
+- **Testnet-First Architecture:** Defaults to Hyperliquid Testnet (`api.hyperliquid-testnet.xyz`) unless `NEXT_PUBLIC_HL_NETWORK=mainnet` is explicitly set. Includes an optional **Mainnet Data (View Only)** toggle for inspecting live Mainnet market/chart liquidity with order submission hard-disabled so Testnet and Mainnet asset indices can never mix.
 - **1-Click Non-Custodial Speed:** Generates an ephemeral session agent keypair strictly in JS memory (wiped on reload, disconnect, or account change; never persisted or logged) while keeping `approveAgent` and `approveBuilderFee` on the user's main wallet.
 - **Arbitrary-Precision Financial Math:** Powered by `decimal.js`—enforces Hyperliquid's 5 significant-figure price rules, `6 - szDecimals` decimal caps, integer-price exception, size round-DOWN, `$10` minimum opening notional, and protective TP/SL bounds.
 - **Hardened Frontend Security:** Strict Next.js Content Security Policy locked to Hyperliquid endpoints, zero external EVM RPC polling in Wagmi, custom EIP-6963 dark wallet modal with `<img>`-only `data:image/` icon validation, and Zod runtime validation across all API/WS boundaries.

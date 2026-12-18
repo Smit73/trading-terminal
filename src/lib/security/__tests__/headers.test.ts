@@ -11,13 +11,15 @@ describe("security headers & CSP", () => {
     expect(isMainnetNetwork(" MAINNET ")).toBe(true);
   });
 
-  it("locks production connect-src strictly to Hyperliquid Testnet by default", () => {
+  it("locks production connect-src strictly to official Hyperliquid origins (allowing Mainnet read-only feeds on Testnet)", () => {
     const csp = buildContentSecurityPolicy({ isProduction: true, network: undefined });
 
     expect(csp).toContain("https://api.hyperliquid-testnet.xyz");
     expect(csp).toContain("wss://api.hyperliquid-testnet.xyz");
-    expect(csp).not.toContain("https://api.hyperliquid.xyz");
-    expect(csp).not.toContain("wss://api.hyperliquid.xyz");
+    expect(csp).toContain("https://api.hyperliquid.xyz");
+    expect(csp).toContain("wss://api.hyperliquid.xyz");
+    expect(csp).not.toContain("arbitrum");
+    expect(csp).not.toContain("alchemy");
     expect(csp).not.toContain("unsafe-eval");
     expect(csp).not.toContain("localhost");
     expect(csp).toContain("object-src 'none'");
@@ -27,7 +29,7 @@ describe("security headers & CSP", () => {
     expect(csp).toContain("upgrade-insecure-requests");
   });
 
-  it("switches production connect-src to Hyperliquid Mainnet only when explicitly configured", () => {
+  it("restricts Mainnet builds strictly to Hyperliquid Mainnet origins", () => {
     const csp = buildContentSecurityPolicy({ isProduction: true, network: "mainnet" });
 
     expect(csp).toContain("https://api.hyperliquid.xyz");

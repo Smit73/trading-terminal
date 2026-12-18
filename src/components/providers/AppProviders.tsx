@@ -1,0 +1,149 @@
+"use client";
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { WagmiProvider, useConnection } from "wagmi";
+import { getInfoClient } from "@/lib/hyperliquid/clients";
+import { metaAndAssetCtxsSchema } from "@/lib/hyperliquid/schemas";
+import { buildCorePerpUniverse } from "@/lib/hyperliquid/universe";
+import { hyperliquidWsManager } from "@/lib/hyperliquid/ws-manager";
+import { sessionAgentManager } from "@/lib/wallet/session-agent";
+import { createPerpsWagmiConfig } from "@/lib/wallet/wagmi";
+import { useMarketStore } from "@/stores/market-store";
+import { useSessionStore } from "@/stores/session-store";
+import { useTicketStore } from "@/stores/ticket-store";
+
+/**
+ * Bootstraps core Hyperliquid perp universe metadata, manages WebSocket lifecycles,
+ * and enforces strict ephemeral session-agent teardown on wallet disconnect or account switch.
+ */
+function TerminalBootstrap() {
+  const { address, isConnected } = useConnection();
+  const activeCoin = useMarketStore((s) => s.activeCoin);
+  const marketDataSource = useMarketStore((s) => s.marketDataSource);
+  const activeMarket = useMarketStore((s) => s.byCoin[s.activeCoin]);
+  const prevAddressRef = useRef<string | null>(null);
+
+  // Sync in-memory session agent public metadata into Zustand + wipe on page unload.
+  useEffect(() => {
+    const unsubscribe = sessionAgentManager.subscribe((activeMeta) => {
+      useSessionStore.getState().setActiveSession(activeMeta);
+    });
+
+    const handleBeforeUnload = () => {
+      sessionAgentManager.wipeAll();
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+
+    return () => {
+      unsubscribe();
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+    };
+  }, []);
+
+  // Load core Hyperliquid perp DEX universe for the active marketDataSource (isolated per network).
+  useEffect(() => {
+    const controller = new AbortController();
+
+    async function loadUniverse() {
+      try {
+        const info = getInfoClient(marketDataSource);
+        // Explicitly request default core perp DEX (empty dex) — never mix third-party HIP-3 markets.
+        const raw = await info.metaAndAssetCtxs({ dex: "" }, controller.signal);
+        if (controller.signal.aborted) return;
+
+        const parsed = metaAndAssetCtxsSchema.safeParse(raw);
+        if (!parsed.success) {
+          useMarketStore
+            .getState()
+            .setUniverseError("Received unexpected market metadata from Hyperliquid.");
+          return;
+        }
+
+        const [meta, assetCtxs] = parsed.data;
+        const built = buildCorePerpUniverse(meta.universe, assetCtxs);
+        useMarketStore.getState().setUniverse(built, marketDataSource);
+      } catch (err: unknown) {
+        if (controller.signal.aborted) return;
+        useMarketStore
+          .getState()
+          .setUniverseError(
+            err instanceof Error ? err.message : "Failed to load Hyperliquid markets.",
+          );
+      }
+    }
+
+    void loadUniverse();
+    const timer = window.setInterval(() => {
+      void loadUniverse();
+    }, 60_000);
+
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [marketDataSource]);
+
+  // Subscribe to active coin L2 book & live asset context streams on the active marketDataSource.
+  useEffect(() => {
+    void hyperliquidWsManager.subscribeActiveMarket(activeCoin, marketDataSource);
+    return () => {
+      void hyperliquidWsManager.unsubscribeActiveMarket();
+    };
+  }, [activeCoin, marketDataSource]);
+
+  // Enforce per-coin `onlyIsolated` and `maxLeverage` whenever active market changes.
+  useEffect(() => {
+    if (activeMarket) {
+      useTicketStore.getState().syncForMarket(activeMarket);
+    }
+  }, [activeMarket]);
+
+  // Immediately wipe ephemeral session agent & reset account state on disconnect / onAccountsChanged.
+  useEffect(() => {
+    const normalized = isConnected && address ? address.toLowerCase() : null;
+    const prev = prevAddressRef.current;
+
+    if (prev !== normalized) {
+      sessionAgentManager.wipeAll();
+      useSessionStore.getState().clearSessionState();
+      prevAddressRef.current = normalized;
+    }
+
+    if (isConnected && address) {
+      void hyperliquidWsManager.subscribeAccount(address);
+    } else {
+      void hyperliquidWsManager.unsubscribeAccount();
+    }
+  }, [address, isConnected]);
+
+  return null;
+}
+
+/**
+ * Root client providers wiring Wagmi (zero external RPC polling), React Query, and
+ * Hyperliquid market/account/session lifecycles.
+ */
+export function AppProviders({ children }: { children: ReactNode }) {
+  const [wagmiConfig] = useState(() => createPerpsWagmiConfig());
+  const [queryClient] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: {
+          queries: {
+            refetchOnWindowFocus: false,
+            retry: false,
+          },
+        },
+      }),
+  );
+
+  return (
+    <WagmiProvider config={wagmiConfig}>
+      <QueryClientProvider client={queryClient}>
+        <TerminalBootstrap />
+        {children}
+      </QueryClientProvider>
+    </WagmiProvider>
+  );
+}

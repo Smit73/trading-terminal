@@ -12,7 +12,8 @@ This file is **mandatory** for all development inside `./perps-ui/`.
 ## 2. Network Default (Testnet First)
 
 - **Testnet Default:** Default ALL HTTP endpoints, WebSocket endpoints, Wagmi chain targets, and automated tests to **Hyperliquid Testnet** (`https://api.hyperliquid-testnet.xyz`, `wss://api.hyperliquid-testnet.xyz/ws`).
-- Switch to Mainnet (`https://api.hyperliquid.xyz`, `wss://api.hyperliquid.xyz/ws`) **only** when `NEXT_PUBLIC_HL_NETWORK=mainnet` is explicitly configured.
+- Switch execution to Mainnet (`https://api.hyperliquid.xyz`, `wss://api.hyperliquid.xyz/ws`) **only** when `NEXT_PUBLIC_HL_NETWORK=mainnet` is explicitly configured.
+- **Read-Only Mainnet Market Data Mode:** Testnet builds may offer an explicit **Mainnet Data (View Only)** toggle for live Mainnet market/chart viewing. In View-Only mode, all order submission, cancel, close, and leverage actions MUST be hard-disabled at both the UI and execution-adapter boundaries, and market universe state MUST reset atomically on switch so Testnet and Mainnet asset indices can never mix.
 - Validate all environment variables at startup via Zod (`src/lib/hyperliquid/config.ts`).
 
 ## 3. Non-Custodial Signing & Ephemeral Session Agent Wallet
@@ -67,7 +68,7 @@ This file is **mandatory** for all development inside `./perps-ui/`.
 ## 7. Security
 
 - **Strict Content Security Policy & HTTP Headers (`next.config.ts`):**
-  - Lock production `connect-src` strictly to `'self'` and the active Hyperliquid HTTP/WebSocket origin(s) (Testnet only unless `NEXT_PUBLIC_HL_NETWORK=mainnet`). Dev mode (`NODE_ENV !== 'production'`) relaxes only `localhost` HMR (`http://localhost:*`, `ws://localhost:*`) and `'unsafe-eval'` for Next.js Fast Refresh.
+  - Lock production `connect-src` strictly to `'self'` and official Hyperliquid HTTP/WebSocket origins (`api.hyperliquid-testnet.xyz` and `api.hyperliquid.xyz` for Read-Only Mainnet Market Data viewing on Testnet builds; `api.hyperliquid.xyz` only on Mainnet builds). Dev mode (`NODE_ENV !== 'production'`) relaxes only `localhost` HMR (`http://localhost:*`, `ws://localhost:*`) and `'unsafe-eval'` for Next.js Fast Refresh.
   - Enforce `object-src 'none'`, `base-uri 'none'`, `frame-ancestors 'none'`, `form-action 'self'`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and restrictive `Permissions-Policy`.
 - **Zero External RPC Polling in Wagmi:** Wagmi MUST NOT send background HTTP requests to external Arbitrum / Arbitrum Sepolia public RPCs (which violate our strict CSP). All account reads flow through Hyperliquid's `/info` API, and EIP-712 signing uses solely the injected wallet provider (`eth_signTypedData_v4`).
 - **DOM & Asset Safety:**

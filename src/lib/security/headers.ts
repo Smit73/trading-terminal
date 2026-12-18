@@ -11,8 +11,10 @@ export function isMainnetNetwork(rawNetwork: string | undefined): boolean {
  * Builds the strict Content-Security-Policy header value for `perps-ui`.
  *
  * Security guarantees:
- * - Locks `connect-src` strictly to `'self'` plus the active Hyperliquid HTTP/WS
- *   origins (Testnet by default; Mainnet only when `NEXT_PUBLIC_HL_NETWORK=mainnet`).
+ * - Locks `connect-src` strictly to `'self'` plus official Hyperliquid HTTP/WS origins:
+ *   Testnet (`api.hyperliquid-testnet.xyz`) and Mainnet (`api.hyperliquid.xyz`) so the
+ *   terminal can default to Testnet trading while optionally offering Read-Only Mainnet
+ *   Market Data viewing—without ever permitting external EVM RPCs or third-party hosts.
  * - Blocks third-party RPC polling, inline `<object>`, framing, and base-URI hijacking.
  * - Keeps `img-src` restricted to `'self'` and `data:` so validated EIP-6963 `data:image/`
  *   icons render strictly inside `<img>` tags without remote asset leaks.
@@ -25,9 +27,16 @@ export function buildContentSecurityPolicy(options: {
 }): string {
   const mainnet = isMainnetNetwork(options.network);
 
+  // Mainnet builds only need Mainnet origins; Testnet builds allow Testnet plus official
+  // Mainnet origins strictly for Read-Only Mainnet Market Data viewing.
   const hlConnectOrigins = mainnet
     ? ["https://api.hyperliquid.xyz", "wss://api.hyperliquid.xyz"]
-    : ["https://api.hyperliquid-testnet.xyz", "wss://api.hyperliquid-testnet.xyz"];
+    : [
+        "https://api.hyperliquid-testnet.xyz",
+        "wss://api.hyperliquid-testnet.xyz",
+        "https://api.hyperliquid.xyz",
+        "wss://api.hyperliquid.xyz",
+      ];
 
   const devConnectOrigins = options.isProduction
     ? []
