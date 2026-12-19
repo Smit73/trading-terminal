@@ -311,8 +311,8 @@ export function OrderTicket() {
             </button>
           </div>
           <p className="mt-1 text-[10px] leading-snug text-[#a6b0c3]">
-            Live Mainnet prices &amp; orderbook. Client-side paper fills only—real wallet signing is
-            disabled.
+            Live Mainnet prices &amp; orderbook. Client-side paper fills only; real wallet signing
+            is disabled.
           </p>
         </div>
       ) : null}
