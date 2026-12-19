@@ -4,8 +4,8 @@ import { AppProviders } from "@/components/providers/AppProviders";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "perps-ui | Hyperliquid Perpetuals Terminal",
-  description: "Non-custodial perpetual futures trading frontend on Hyperliquid (Testnet default).",
+  title: "Trading Terminal | Perpetuals Terminal",
+  description: "Non-custodial perpetual futures trading (Testnet default).",
 };
 
 /**
