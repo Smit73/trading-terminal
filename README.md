@@ -1,22 +1,21 @@
 # trading-terminal
 
 [![CI](https://github.com/Smit73/trading-terminal/actions/workflows/ci.yml/badge.svg)](https://github.com/Smit73/trading-terminal/actions/workflows/ci.yml)
-[![Live Demo](<https://img.shields.io/badge/Live%20Demo-Paper%20Trading%20($10k)-7c3aed>)](https://YOUR-DEPLOYMENT-URL.vercel.app/?demo=1)
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-Vercel-7c3aed)](https://trading-terminal-opal-iota.vercel.app/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](LICENSE)
 
-A minimalist, non-custodial perpetual futures trading terminal built on the **Hyperliquid API** (**Testnet by default**), featuring a **1-click $10,000 Paper Demo Mode** streamed 1:1 against live Hyperliquid Mainnet liquidity (zero wallet required), ephemeral in-memory **1-Click Session Agent** signing, and non-blocking monetization via **Hyperliquid Builder Codes**.
+A non-custodial perpetual futures trading terminal engineered for **real-time WebSocket market ingestion**, **arbitrary-precision `decimal.js` financial math**, and **client-side non-custodial execution** on the Hyperliquid API (Testnet by default)—with a 1-click **$10,000 Paper Demo Mode** running live against Mainnet feeds with zero wallet required.
 
-<!-- Replace with a short screen recording once captured:
-![trading-terminal Demo](docs/demo.gif)
--->
+**Live Demo:** [https://trading-terminal-opal-iota.vercel.app/](https://trading-terminal-opal-iota.vercel.app/)
 
 ---
 
 ## Try It in 1 Click (Zero Wallet Needed)
 
-Click **Demo Mode ($10,000 paper)** in the top bar (or open `/?demo=1`) to trade live Hyperliquid Mainnet candles, spreads, and orderbooks with a client-side `$10,000` paper account:
+Open the [Live Demo](https://trading-terminal-opal-iota.vercel.app/) or click **Demo Mode ($10,000 paper)** in the top bar (or append `/?demo=1`) to trade live Hyperliquid Mainnet candles, spreads, and L2 orderbooks with a client-side `$10,000` paper account:
 
-- Executes Market (IoC), Limit (GTC / Post-Only ALO), atomic TP/SL (`normalTpsl`), Cross/Isolated leverage updates, 1-click Close (`reduceOnly`), Cancel, and live mark-to-market PnL / liquidation checks using the exact same `decimal.js` engine.
-- Draws live **Entry**, **Liquidation**, **Limit**, **TP**, and **SL** price lines directly on TradingView Lightweight Charts v5 candlesticks.
+- Supports Market (IoC), Limit (GTC / Post-Only ALO), atomic TP/SL (`normalTpsl`), Cross/Isolated leverage, 1-click Close (`reduceOnly`), Cancel, and live mark-to-market PnL & liquidation simulation.
+- Renders live **Entry**, **Liquidation**, **Limit**, **TP**, and **SL** price lines directly on TradingView Lightweight Charts v5 candlesticks.
 - Keeps real wallet signing and live order submission completely isolated and disabled while `PAPER DEMO` is active.
 
 ---
@@ -72,18 +71,18 @@ flowchart LR
     DEMO --> DS
 ```
 
-Key architectural decisions are documented in [docs/adr/001-state-and-ws-architecture.md](docs/adr/001-state-and-ws-architecture.md) and enforced by [AGENTS.md](AGENTS.md).
+Key architectural decisions are documented in [docs/adr/001-state-and-ws-architecture.md](docs/adr/001-state-and-ws-architecture.md).
 
 ---
 
 ## Security & Financial Correctness Highlights
 
-- **EIP-6963 SVG XSS Defense:** Custom dark Wagmi modal (zero WalletConnect/RainbowKit bloat) renders discovered wallet icons strictly inside native `<img>` tags after passing an allowlisted `data:image/` validator (`src/lib/wallet/eip6963.ts`)—never inline `<svg>`, `<object>`, or `dangerouslySetInnerHTML`.
-- **Strict CSP & Zero External EVM RPC Polling:** Production `Content-Security-Policy` (`src/lib/security/headers.ts`) locks `connect-src` exclusively to official Hyperliquid HTTP/WS origins (`object-src 'none'`, `frame-ancestors 'none'`, `base-uri 'none'`), and Wagmi uses a custom guard transport that blocks background Arbitrum RPC calls.
-- **Ephemeral In-Memory Session Agent Wallet:** 1-click session keypairs live strictly inside non-exported JS closures (`viem/accounts`)—never persisted to `localStorage`/`sessionStorage`/cookies or logged, assigned a 24h protocol `valid_until` expiry, wiped immediately on reload/disconnect/`onAccountsChanged`, and permanently retired from reuse to prevent Hyperliquid nonce-pruning replay risks. All supported L1 actions attach `expiresAfter` (`+60s`).
-- **Delisted Asset-Index Preservation & Core Perp DEX Scoping:** Captures each asset's original `meta.universe` index **before** filtering `isDelisted: true` markets (preventing off-by-one order routing bugs) and scopes strictly to Hyperliquid's core perpetual DEX (`dex: ""`). Switching between Testnet and Mainnet feeds atomically wipes cached indices and hard-disables real execution in View-Only Mainnet mode.
-- **Arbitrary-Precision `decimal.js` Math & Execution Protection:** Zero native JS float math for order pricing, sizing, or paper accounting. Enforces Hyperliquid's 5 significant figures, `6 - szDecimals` decimal cap (with integer-price exception and sub-penny chart precision), size round-DOWN, `$10` minimum opening notional (`reduceOnly` exempt), `[0.05%, 5%]` clamped IoC slippage (warning `> 2%`), hardcoded `r: true` + 8% protective bounds on market TP/SL stops, and `normalTpsl` per-order status parsing to alert immediately on unprotected partial fills.
-- **Non-Blocking Builder Code Monetization:** Startup Zod validation (`1..100` tenths of bps, `0.1%` perps cap), verified `info.maxBuilderFee` gating before attaching `builder: { b, f }`, case-insensitive self-builder auto-omit, main-wallet-only `approveBuilderFee`, exit/cancel exemptions, and clear error handling for Hyperliquid's 10-approval cap and 100 USDC builder equity rules.
+- **EIP-6963 SVG XSS Defense:** Custom dark Wagmi modal validates wallet icons against an allowlisted `data:image/` regex and renders them exclusively in `<img>` tags—never inline `<svg>`, `<object>`, or `dangerouslySetInnerHTML`.
+- **Strict CSP & Zero External RPC Polling:** Production CSP locks `connect-src` strictly to official Hyperliquid HTTP/WS origins (`object-src 'none'`, `frame-ancestors 'none'`), and Wagmi blocks background Arbitrum RPC calls.
+- **Ephemeral In-Memory Session Agent:** 1-click session keypairs live solely in JS closures with 24h `valid_until` expiry and `+60s` `expiresAfter` deadlines, wipe on reload/disconnect/account switch, and retire addresses permanently against replay.
+- **Delisted Asset-Index Preservation:** Captures original `meta.universe` indices before filtering `isDelisted` assets, scopes strictly to the core perp DEX, and atomically resets cached indices when switching between Testnet and Mainnet feeds.
+- **Arbitrary-Precision `decimal.js` Engine:** Enforces 5 significant figures, `6 - szDecimals` tick caps (including sub-penny chart precision), size round-DOWN, `$10` min notional, clamped IoC slippage, hardcoded `r: true` TP/SL bounds, and `normalTpsl` partial-fill alerts.
+- **Protocol Builder Code Integration:** Validates config at startup (`1..100` tenths bps), gates `builder: { b, f }` on verified `info.maxBuilderFee`, auto-omits self-builders, never blocks exits/cancels, and classifies protocol cap/equity errors.
 
 ---
 
@@ -131,9 +130,9 @@ Open `http://localhost:3000` (Testnet default) or `http://localhost:3000/?demo=1
 ```text
 trading-terminal/
 ├── .github/workflows/ci.yml    # GitHub Actions CI (Node 24, typecheck/lint/format/test/build)
-├── AGENTS.md                   # Mandatory engineering, precision, builder & security invariants
 ├── docs/adr/
 │   └── 001-state-and-ws-architecture.md
+├── LICENSE                     # MIT License
 ├── next.config.ts              # Strict CSP & HTTP security headers
 └── src/
     ├── app/                    # Next.js App Router entrypoints & dark terminal styling
@@ -148,3 +147,9 @@ trading-terminal/
     │   └── wallet/             # Zero-RPC Wagmi EIP-6963 config, icon sanitizer, in-memory session agent
     └── stores/                 # Isolated Zustand stores (market, account, demo, session, ticket)
 ```
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).

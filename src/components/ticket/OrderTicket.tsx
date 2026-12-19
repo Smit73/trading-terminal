@@ -687,7 +687,7 @@ export function OrderTicket() {
           !tpslValidation.valid
         }
         onClick={() => void handleSubmit()}
-        className={`mt-auto w-full rounded-lg py-2.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-45 ${
+        className={`mt-3 w-full rounded-lg py-2.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-45 ${
           isReadOnlyMainnet
             ? "border border-sky-500/35 bg-sky-500/12 text-sky-300"
             : isLong

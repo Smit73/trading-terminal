@@ -1,7 +1,7 @@
 "use client";
 
 import Decimal from "decimal.js";
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   deriveChartPriceFormat,
   formatDisplayNumber,
@@ -10,7 +10,12 @@ import {
 import { useMarketStore } from "@/stores/market-store";
 import { useTicketStore } from "@/stores/ticket-store";
 
-const VISIBLE_LEVELS = 14;
+/** Hyperliquid `l2Book` returns up to 20 price levels per side. */
+const MAX_VISIBLE_LEVELS = 20;
+const MIN_VISIBLE_LEVELS = 10;
+const DEFAULT_VISIBLE_LEVELS = 16;
+const SPREAD_BAND_PX = 34;
+const TARGET_ROW_HEIGHT_PX = 21;
 
 interface EnrichedLevel {
   px: string;
@@ -47,9 +52,12 @@ function enrichLevels(
 }
 
 /**
- * Compact, dense, toggleable L2 Orderbook subscribing strictly to the `l2Book` Zustand slice
+ * Compact, full-height L2 Orderbook subscribing strictly to the `l2Book` Zustand slice
  * so rapid book updates never re-render the chart, top bar, or order ticket.
- * Asks sit flush above the spread and bids flush below with exact tick precision.
+ *
+ * Uses a `ResizeObserver` plus flex-distributed rows (up to Hyperliquid's 20 levels per side)
+ * so asks pack cleanly from the spread to the header and bids pack down to the bottom border
+ * with zero dead vertical space across desktop viewports.
  */
 export function OrderBook() {
   const activeCoin = useMarketStore((s) => s.activeCoin);
@@ -58,12 +66,42 @@ export function OrderBook() {
   const markPx = useMarketStore((s) => s.contextsByCoin[s.activeCoin]?.markPx);
   const fillLimitPriceFromBook = useTicketStore((s) => s.fillLimitPriceFromBook);
 
+  const bookBodyRef = useRef<HTMLDivElement>(null);
+  const [visibleLevels, setVisibleLevels] = useState(DEFAULT_VISIBLE_LEVELS);
+
+  useEffect(() => {
+    const container = bookBodyRef.current;
+    if (!container) return;
+
+    const updateLevelCount = (heightPx: number) => {
+      const halfHeight = Math.max(0, (heightPx - SPREAD_BAND_PX) / 2);
+      const nextCount = Math.min(
+        MAX_VISIBLE_LEVELS,
+        Math.max(MIN_VISIBLE_LEVELS, Math.floor(halfHeight / TARGET_ROW_HEIGHT_PX)),
+      );
+      setVisibleLevels((prev) => (prev === nextCount ? prev : nextCount));
+    };
+
+    updateLevelCount(container.clientHeight);
+
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      updateLevelCount(entry.contentRect.height);
+    });
+    observer.observe(container);
+
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
+
   const { asks, bids, spreadText, sampleBookPx } = useMemo(() => {
     const rawBids = l2Book?.levels[0] ?? [];
     const rawAsks = l2Book?.levels[1] ?? [];
 
-    const enrichedAsks = enrichLevels(rawAsks, VISIBLE_LEVELS).reverse();
-    const enrichedBids = enrichLevels(rawBids, VISIBLE_LEVELS);
+    const enrichedAsks = enrichLevels(rawAsks, visibleLevels).reverse();
+    const enrichedBids = enrichLevels(rawBids, visibleLevels);
 
     const bestAsk = rawAsks[0] ? parsePositiveDecimal(rawAsks[0].px) : null;
     const bestBid = rawBids[0] ? parsePositiveDecimal(rawBids[0].px) : null;
@@ -82,7 +120,7 @@ export function OrderBook() {
       spreadText: spread,
       sampleBookPx: rawAsks[0]?.px ?? rawBids[0]?.px ?? undefined,
     };
-  }, [l2Book]);
+  }, [l2Book, visibleLevels]);
 
   const szDecimals = market ? Math.min(4, market.szDecimals) : 3;
   const effectivePxDecimals = deriveChartPriceFormat(
@@ -95,29 +133,34 @@ export function OrderBook() {
       aria-label="L2 Orderbook"
       className="flex w-full shrink-0 flex-col border-t border-[#181f2e] bg-[#0b0e14] lg:w-64 lg:border-l lg:border-t-0"
     >
-      <div className="flex items-center justify-between border-b border-[#181f2e] px-3 py-2">
+      <div className="flex shrink-0 items-center justify-between border-b border-[#181f2e] px-3 py-2">
         <span className="text-xs font-semibold text-[#eef2f8]">Orderbook</span>
         <span className="text-[10px] text-[#6d7789]">Click price to fill</span>
       </div>
 
-      <div className="grid grid-cols-3 border-b border-[#141a26] px-3 py-1 text-[10px] font-medium uppercase tracking-wider text-[#657084]">
+      <div className="grid shrink-0 grid-cols-3 border-b border-[#141a26] px-3 py-1 text-[10px] font-medium uppercase tracking-wider text-[#657084]">
         <span>Price</span>
         <span className="text-right">Size ({activeCoin})</span>
         <span className="text-right">Total</span>
       </div>
 
-      <div className="flex flex-1 flex-col overflow-hidden">
-        {/* Asks stacked flush down against the spread band */}
-        <div className="flex flex-1 flex-col justify-end gap-px overflow-hidden px-1 pb-0.5">
+      <div
+        ref={bookBodyRef}
+        className="flex min-h-[380px] flex-1 flex-col overflow-hidden lg:min-h-0"
+      >
+        {/* Asks fill cleanly from top header down to spread band */}
+        <div className="flex min-h-0 flex-1 flex-col justify-end gap-px overflow-hidden px-1 py-0.5">
           {asks.length === 0 ? (
-            <div className="py-6 text-center text-[11px] text-[#657084]">Streaming asks...</div>
+            <div className="flex flex-1 items-center justify-center text-[11px] text-[#657084]">
+              Streaming asks...
+            </div>
           ) : (
             asks.map((level) => (
               <button
                 key={`ask-${level.px}`}
                 type="button"
                 onClick={() => fillLimitPriceFromBook(level.px)}
-                className="group relative grid grid-cols-3 items-center rounded-xs px-2 py-[2.5px] text-[11px] leading-tight transition hover:bg-[#171f30]"
+                className="group relative grid min-h-[19px] flex-1 grid-cols-3 items-center rounded-xs px-2 py-0.5 text-[11px] leading-tight transition hover:bg-[#171f30]"
               >
                 <span
                   className="pointer-events-none absolute inset-y-0 right-0 bg-rose-500/12"
@@ -147,17 +190,19 @@ export function OrderBook() {
           </div>
         </div>
 
-        {/* Bids stacked flush up against the spread band */}
-        <div className="flex flex-1 flex-col justify-start gap-px overflow-hidden px-1 pt-0.5 pb-1">
+        {/* Bids fill cleanly from spread band down to bottom border */}
+        <div className="flex min-h-0 flex-1 flex-col justify-start gap-px overflow-hidden px-1 py-0.5">
           {bids.length === 0 ? (
-            <div className="py-6 text-center text-[11px] text-[#657084]">Streaming bids...</div>
+            <div className="flex flex-1 items-center justify-center text-[11px] text-[#657084]">
+              Streaming bids...
+            </div>
           ) : (
             bids.map((level) => (
               <button
                 key={`bid-${level.px}`}
                 type="button"
                 onClick={() => fillLimitPriceFromBook(level.px)}
-                className="group relative grid grid-cols-3 items-center rounded-xs px-2 py-[2.5px] text-[11px] leading-tight transition hover:bg-[#171f30]"
+                className="group relative grid min-h-[19px] flex-1 grid-cols-3 items-center rounded-xs px-2 py-0.5 text-[11px] leading-tight transition hover:bg-[#171f30]"
               >
                 <span
                   className="pointer-events-none absolute inset-y-0 right-0 bg-emerald-500/12"
