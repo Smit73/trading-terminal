@@ -1,12 +1,12 @@
-# perps-ui
+# trading-terminal
 
-[![CI](https://github.com/OWNER/perps-ui/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/perps-ui/actions/workflows/ci.yml)
+[![CI](https://github.com/Smit73/trading-terminal/actions/workflows/ci.yml/badge.svg)](https://github.com/Smit73/trading-terminal/actions/workflows/ci.yml)
 [![Live Demo](<https://img.shields.io/badge/Live%20Demo-Paper%20Trading%20($10k)-7c3aed>)](https://YOUR-DEPLOYMENT-URL.vercel.app/?demo=1)
 
 A minimalist, non-custodial perpetual futures trading terminal built on the **Hyperliquid API** (**Testnet by default**), featuring a **1-click $10,000 Paper Demo Mode** streamed 1:1 against live Hyperliquid Mainnet liquidity (zero wallet required), ephemeral in-memory **1-Click Session Agent** signing, and non-blocking monetization via **Hyperliquid Builder Codes**.
 
 <!-- Replace with a short screen recording once captured:
-![perps-ui Terminal Demo](docs/demo.gif)
+![trading-terminal Demo](docs/demo.gif)
 -->
 
 ---
@@ -89,9 +89,9 @@ Key architectural decisions are documented in [docs/adr/001-state-and-ws-archite
 
 ## Local Setup
 
-> Run all commands strictly inside `./perps-ui/`.
-
 ```bash
+git clone https://github.com/Smit73/trading-terminal.git
+cd trading-terminal
 cp .env.example .env.local
 npm install
 npm run dev
@@ -129,7 +129,7 @@ Open `http://localhost:3000` (Testnet default) or `http://localhost:3000/?demo=1
 ## Project Layout
 
 ```text
-perps-ui/
+trading-terminal/
 ├── .github/workflows/ci.yml    # GitHub Actions CI (Node 24, typecheck/lint/format/test/build)
 ├── AGENTS.md                   # Mandatory engineering, precision, builder & security invariants
 ├── docs/adr/
