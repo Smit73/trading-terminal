@@ -10,13 +10,19 @@ import {
   type IChartApi,
   type IPriceLine,
   type ISeriesApi,
+  type TickMarkType,
+  type Time,
   type UTCTimestamp,
 } from "lightweight-charts";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useActiveAccountView } from "@/hooks/useActiveAccountView";
 import {
+  canApplyLiveCandleUpdate,
   computeInitialVisibleLogicalRange,
   getCandleSnapshotWindow,
+  mergeBufferedLiveCandles,
+  normalizeSnapshotCandles,
+  toChartCandle,
 } from "@/lib/hyperliquid/candles";
 import { getInfoClient } from "@/lib/hyperliquid/clients";
 import { getHyperliquidConfig } from "@/lib/hyperliquid/config";
@@ -25,6 +31,11 @@ import {
   candleSnapshotSchema,
   type ValidatedCandle,
 } from "@/lib/hyperliquid/schemas";
+import {
+  formatLocalChartTooltipTime,
+  formatLocalTickMark,
+  getLocalTimeZoneLabel,
+} from "@/lib/hyperliquid/time";
 import { hyperliquidWsManager } from "@/lib/hyperliquid/ws-manager";
 import {
   deriveChartPriceFormat,
@@ -35,30 +46,41 @@ import {
 import { useMarketStore } from "@/stores/market-store";
 
 const SPARSE_BAR_THRESHOLD = 20;
+const MAX_BUFFERED_LIVE_TICKS = 64;
 
-function toChartCandle(candle: ValidatedCandle): CandlestickData<UTCTimestamp> | null {
-  const o = parsePositiveDecimal(candle.o);
-  const h = parsePositiveDecimal(candle.h);
-  const l = parsePositiveDecimal(candle.l);
-  const c = parsePositiveDecimal(candle.c);
-  if (o === null || h === null || l === null || c === null) {
-    return null;
+const subscribeNoop = () => () => undefined;
+const getServerTzLabel = () => "";
+let cachedClientTzLabel: string | null = null;
+const getClientTzLabel = (): string => {
+  if (cachedClientTzLabel === null) {
+    cachedClientTzLabel = getLocalTimeZoneLabel();
   }
-  return {
-    time: Math.floor(candle.t / 1000) as UTCTimestamp,
-    open: o.toNumber(),
-    high: h.toNumber(),
-    low: l.toNumber(),
-    close: c.toNumber(),
-  };
+  return cachedClientTzLabel;
+};
+
+interface FeedSnapshotState {
+  key: string;
+  error: string | null;
+  loadedBarCount: number | null;
+  lastCandleClose: string | null;
+}
+
+interface HoverOhlcState {
+  key: string;
+  time: string;
+  o: string;
+  h: string;
+  l: string;
+  c: string;
 }
 
 /**
  * Live TradingView Lightweight Charts v5 candlestick component with:
  * - Dynamic sub-penny tick precision derived from mark/close price and Hyperliquid's `6 - szDecimals` / 5-sig-fig rules.
  * - Interval-scaled `candleSnapshot` history (up to Hyperliquid's 5,000-candle cap) and crisp ~120-bar initial zoom.
- * - `AbortController` + monotonic request-ID race guards and deterministic `removePriceLine` cleanup.
- * - Clean empty/sparse liquidity guidance on low-activity Testnet markets.
+ * - Universe-ready gating, `AbortController` + monotonic request-ID race guards, live-tick buffering until `setData`
+ *   commits, out-of-order `series.update()` protection, and right-scale `autoScale` reset across coin/mode switches.
+ * - Browser-local timezone display via `Intl.DateTimeFormat` while preserving true UTC seconds on all raw bars.
  */
 export function CandlestickChart() {
   const { isTestnet: isTestnetExecution } = getHyperliquidConfig();
@@ -67,13 +89,21 @@ export function CandlestickChart() {
   const marketDataSource = useMarketStore((s) => s.marketDataSource);
   const isReadOnlyMainnet = useMarketStore((s) => s.isReadOnlyMainnet);
   const isDemoMode = useMarketStore((s) => s.isDemoMode);
+  const universeLoaded = useMarketStore((s) => s.universeLoaded);
+  const universeError = useMarketStore((s) => s.universeError);
+  const chartSelectionEpoch = useMarketStore((s) => s.chartSelectionEpoch);
+  const hasActiveMarket = useMarketStore((s) => Boolean(s.byCoin[s.activeCoin]));
   const setActiveInterval = useMarketStore((s) => s.setActiveInterval);
   const setMarketDataSource = useMarketStore((s) => s.setMarketDataSource);
   const setDemoMode = useMarketStore((s) => s.setDemoMode);
+  const requestUniverseReload = useMarketStore((s) => s.requestUniverseReload);
   const activeMarket = useMarketStore((s) => s.byCoin[s.activeCoin]);
   const markPx = useMarketStore((s) => s.contextsByCoin[s.activeCoin]?.markPx);
 
   const { address: accountAddress, clearinghouseState, openOrders } = useActiveAccountView();
+
+  // SSR-safe local timezone badge (empty on server, browser-local abbreviation on client).
+  const localTzLabel = useSyncExternalStore(subscribeNoop, getClientTzLabel, getServerTzLabel);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -81,16 +111,24 @@ export function CandlestickChart() {
   const priceLinesRef = useRef<IPriceLine[]>([]);
   const fetchRequestIdRef = useRef(0);
 
-  const [isLoading, setIsLoading] = useState(true);
-  const [chartError, setChartError] = useState<string | null>(null);
-  const [loadedBarCount, setLoadedBarCount] = useState<number | null>(null);
-  const [lastCandleClose, setLastCandleClose] = useState<string | null>(null);
-  const [hoverOhlc, setHoverOhlc] = useState<{
-    o: string;
-    h: string;
-    l: string;
-    c: string;
-  } | null>(null);
+  const [retryToken, setRetryToken] = useState(0);
+  const [feedState, setFeedState] = useState<FeedSnapshotState>({
+    key: "",
+    error: null,
+    loadedBarCount: null,
+    lastCandleClose: null,
+  });
+  const [hoverOhlc, setHoverOhlc] = useState<HoverOhlcState | null>(null);
+
+  const hoverKey = `${marketDataSource}|${activeCoin}|${activeInterval}`;
+  const feedKey = `${hoverKey}|${String(chartSelectionEpoch)}|${String(retryToken)}`;
+  const isCurrentFeedSettled = universeLoaded && hasActiveMarket && feedState.key === feedKey;
+
+  const isLoading = !isCurrentFeedSettled;
+  const chartError = isCurrentFeedSettled ? feedState.error : null;
+  const loadedBarCount = isCurrentFeedSettled ? feedState.loadedBarCount : null;
+  const lastCandleClose = isCurrentFeedSettled ? feedState.lastCandleClose : null;
+  const visibleHoverOhlc = hoverOhlc && hoverOhlc.key === hoverKey ? hoverOhlc : null;
 
   const priceFormat = useMemo(
     () => deriveChartPriceFormat(markPx ?? lastCandleClose, activeMarket?.szDecimals ?? 4),
@@ -113,7 +151,7 @@ export function CandlestickChart() {
     priceLinesRef.current = [];
   };
 
-  // Initialize Lightweight Charts v5 instance once on mount.
+  // Initialize Lightweight Charts v5 instance once on mount and keep its container permanently mounted.
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -134,6 +172,9 @@ export function CandlestickChart() {
         vertLine: { color: "#2d3a54", labelBackgroundColor: "#1b2334" },
         horzLine: { color: "#2d3a54", labelBackgroundColor: "#1b2334" },
       },
+      localization: {
+        timeFormatter: (time: Time) => formatLocalChartTooltipTime(time),
+      },
       rightPriceScale: {
         borderColor: "#181f2e",
       },
@@ -141,9 +182,11 @@ export function CandlestickChart() {
         borderColor: "#181f2e",
         timeVisible: true,
         secondsVisible: false,
+        tickMarkFormatter: (time: Time, tickMarkType: TickMarkType, locale: string) =>
+          formatLocalTickMark(time, tickMarkType, locale),
       },
-      width: container.clientWidth,
-      height: container.clientHeight,
+      width: Math.max(container.clientWidth, 1),
+      height: Math.max(container.clientHeight, 1),
     });
 
     const series = chart.addSeries(CandlestickSeries, {
@@ -164,21 +207,28 @@ export function CandlestickChart() {
       }
       const dataPoint = param.seriesData.get(series) as CandlestickData<UTCTimestamp> | undefined;
       if (dataPoint && typeof dataPoint.open === "number") {
+        const marketState = useMarketStore.getState();
+        const currentHoverKey = `${marketState.marketDataSource}|${marketState.activeCoin}|${marketState.activeInterval}`;
         setHoverOhlc({
+          key: currentHoverKey,
+          time: formatLocalChartTooltipTime(param.time),
           o: String(dataPoint.open),
           h: String(dataPoint.high),
           l: String(dataPoint.low),
           c: String(dataPoint.close),
         });
+      } else {
+        setHoverOhlc(null);
       }
     });
 
     const resizeObserver = new ResizeObserver((entries) => {
       const entry = entries[0];
       if (!entry) return;
-      const { width, height } = entry.contentRect;
+      const width = Math.floor(entry.contentRect.width);
+      const height = Math.floor(entry.contentRect.height);
       if (width > 0 && height > 0) {
-        chart.applyOptions({ width, height });
+        chart.resize(width, height);
       }
     });
     resizeObserver.observe(container);
@@ -205,7 +255,7 @@ export function CandlestickChart() {
     });
   }, [priceFormat.precision, priceFormat.minMove]);
 
-  // Fetch interval-scaled historical candles & stream live WS candles with coin/source guards.
+  // Fetch interval-scaled historical candles & stream live WS candles with full race protection.
   useEffect(() => {
     const series = seriesRef.current;
     const chart = chartRef.current;
@@ -214,14 +264,19 @@ export function CandlestickChart() {
     const requestId = ++fetchRequestIdRef.current;
     const abortController = new AbortController();
 
-    // Clear stale candles, hover state, and price lines immediately on coin/timeframe/source switch.
+    // Clear stale bars and price lines immediately on coin/interval/source switch.
     clearAllPriceLines();
     series.setData([]);
-    setHoverOhlc(null);
-    setChartError(null);
-    setLoadedBarCount(null);
-    setLastCandleClose(null);
-    setIsLoading(true);
+    chart.priceScale("right").applyOptions({ autoScale: true });
+
+    // Wait until the target network's universe has finished loading so we never fetch stale coins
+    // or fallback decimals mid-reset.
+    if (!universeLoaded || !hasActiveMarket) {
+      void hyperliquidWsManager.unsubscribeCandles();
+      return () => {
+        abortController.abort();
+      };
+    }
 
     // Apply immediate tick precision from current Zustand state before new bars arrive.
     const initialStore = useMarketStore.getState();
@@ -239,7 +294,63 @@ export function CandlestickChart() {
 
     const { startTime, endTime } = getCandleSnapshotWindow(activeInterval, Date.now());
 
-    async function loadAndStream() {
+    // Per-request state preventing live WS frames from updating the series before setData commits
+    // or with out-of-order timestamps that would cause Lightweight Charts to throw.
+    let snapshotCommitted = false;
+    let lastCommittedTime: UTCTimestamp | null = null;
+    const liveBuffer: ValidatedCandle[] = [];
+
+    const applySafeLiveBar = (bar: CandlestickData<UTCTimestamp>, closeStr: string) => {
+      if (!canApplyLiveCandleUpdate(bar.time, lastCommittedTime)) {
+        return;
+      }
+      const activeSeries = seriesRef.current;
+      if (!activeSeries) return;
+      try {
+        const isNewBar = lastCommittedTime === null || Number(bar.time) > Number(lastCommittedTime);
+        activeSeries.update(bar);
+        lastCommittedTime = bar.time;
+        setFeedState((prev) => {
+          if (prev.key !== feedKey) return prev;
+          const prevCount = prev.loadedBarCount ?? 0;
+          return {
+            ...prev,
+            lastCandleClose: closeStr,
+            loadedBarCount: isNewBar ? prevCount + 1 : Math.max(prevCount, 1),
+          };
+        });
+      } catch {
+        // Ignore transient chart update anomalies rather than dropping rendering.
+      }
+    };
+
+    const handleLiveCandle = (liveCandle: ValidatedCandle) => {
+      if (abortController.signal.aborted || requestId !== fetchRequestIdRef.current) {
+        return;
+      }
+      if (!snapshotCommitted) {
+        if (liveBuffer.length >= MAX_BUFFERED_LIVE_TICKS) {
+          liveBuffer.shift();
+        }
+        liveBuffer.push(liveCandle);
+        return;
+      }
+      const bar = toChartCandle(liveCandle);
+      if (bar !== null) {
+        applySafeLiveBar(bar, liveCandle.c);
+      }
+    };
+
+    // Start live candle subscription alongside snapshot; ticks are buffered until setData commits.
+    void hyperliquidWsManager.subscribeCandles(
+      activeCoin,
+      activeInterval,
+      marketDataSource,
+      handleLiveCandle,
+      abortController.signal,
+    );
+
+    async function loadSnapshot() {
       try {
         const info = getInfoClient(marketDataSource);
         const rawSnapshot = await info.candleSnapshot(
@@ -259,31 +370,31 @@ export function CandlestickChart() {
 
         const parsed = candleSnapshotSchema.safeParse(rawSnapshot);
         if (!parsed.success) {
-          setChartError("Unexpected candlestick snapshot format from Hyperliquid.");
-          setIsLoading(false);
+          void hyperliquidWsManager.unsubscribeCandles();
+          setFeedState({
+            key: feedKey,
+            error: "Unexpected candlestick snapshot format from Hyperliquid.",
+            loadedBarCount: null,
+            lastCandleClose: null,
+          });
           return;
         }
 
-        const bars: CandlestickData<UTCTimestamp>[] = [];
-        for (const item of parsed.data) {
-          const bar = toChartCandle(item);
-          if (bar !== null) {
-            bars.push(bar);
-          }
-        }
-        bars.sort((a, b) => Number(a.time) - Number(b.time));
-
-        const latestCloseStr =
-          parsed.data.length > 0 ? (parsed.data[parsed.data.length - 1]?.c ?? null) : null;
-        setLastCandleClose(latestCloseStr);
+        const normalized = normalizeSnapshotCandles(parsed.data);
 
         // Re-apply exact sub-penny precision using latest markPx or bar close BEFORE setData.
         const latestStore = useMarketStore.getState();
         const resolvedFormat = deriveChartPriceFormat(
-          latestStore.contextsByCoin[activeCoin]?.markPx ?? latestCloseStr,
+          latestStore.contextsByCoin[activeCoin]?.markPx ?? normalized.latestClose,
           latestStore.byCoin[activeCoin]?.szDecimals ?? 4,
         );
-        seriesRef.current?.applyOptions({
+        const activeSeries = seriesRef.current;
+        const activeChart = chartRef.current;
+        if (!activeSeries || !activeChart) {
+          return;
+        }
+
+        activeSeries.applyOptions({
           priceFormat: {
             type: "price",
             precision: resolvedFormat.precision,
@@ -291,58 +402,91 @@ export function CandlestickChart() {
           },
         });
 
-        seriesRef.current?.setData(bars);
-        setLoadedBarCount(bars.length);
-
-        const logicalRange = computeInitialVisibleLogicalRange(bars.length);
-        if (logicalRange !== null) {
-          chartRef.current?.timeScale().setVisibleLogicalRange(logicalRange);
+        // Ensure canvas dimensions reflect the mounted container before plotting.
+        const el = containerRef.current;
+        if (el && el.clientWidth > 0 && el.clientHeight > 0) {
+          activeChart.resize(Math.floor(el.clientWidth), Math.floor(el.clientHeight));
         }
 
-        setIsLoading(false);
+        activeSeries.setData(normalized.bars);
+        lastCommittedTime = normalized.lastTime;
+        snapshotCommitted = true;
 
-        await hyperliquidWsManager.subscribeCandles(
-          activeCoin,
-          activeInterval,
-          marketDataSource,
-          (liveCandle) => {
-            if (abortController.signal.aborted || requestId !== fetchRequestIdRef.current) {
-              return;
+        // Re-enable right price scale autoScale so switching BTC (~$90k) <-> ZORA (~$0.003)
+        // never strands new candles off-screen.
+        activeChart.priceScale("right").applyOptions({ autoScale: true });
+
+        const logicalRange = computeInitialVisibleLogicalRange(normalized.bars.length);
+        if (logicalRange !== null) {
+          activeChart.timeScale().setVisibleLogicalRange(logicalRange);
+        } else {
+          activeChart.timeScale().fitContent();
+        }
+
+        let totalBars = normalized.bars.length;
+        let finalClose = normalized.latestClose;
+
+        // Flush any monotonic WS ticks that arrived while the historical snapshot was in-flight.
+        if (liveBuffer.length > 0) {
+          const flushed = mergeBufferedLiveCandles(liveBuffer, lastCommittedTime);
+          liveBuffer.length = 0;
+          for (const updateBar of flushed.updates) {
+            try {
+              const isNewBar =
+                lastCommittedTime === null || Number(updateBar.time) > Number(lastCommittedTime);
+              activeSeries.update(updateBar);
+              lastCommittedTime = updateBar.time;
+              if (isNewBar) {
+                totalBars += 1;
+              }
+            } catch {
+              // Skip any anomalous buffered tick safely.
             }
-            const bar = toChartCandle(liveCandle);
-            if (bar !== null) {
-              seriesRef.current?.update(bar);
-              setLoadedBarCount((prev) => (prev === null || prev === 0 ? 1 : prev));
-            }
-          },
-        );
+          }
+          if (flushed.latestClose !== null) {
+            finalClose = flushed.latestClose;
+          }
+        }
+
+        setFeedState({
+          key: feedKey,
+          error: null,
+          loadedBarCount: totalBars,
+          lastCandleClose: finalClose,
+        });
       } catch (err: unknown) {
         if (abortController.signal.aborted || requestId !== fetchRequestIdRef.current) {
           return;
         }
-        setChartError(err instanceof Error ? err.message : "Failed to load candlestick feed.");
-        setIsLoading(false);
+        void hyperliquidWsManager.unsubscribeCandles();
+        setFeedState({
+          key: feedKey,
+          error: err instanceof Error ? err.message : "Failed to load candlestick feed.",
+          loadedBarCount: null,
+          lastCandleClose: null,
+        });
       }
     }
 
-    void loadAndStream();
+    void loadSnapshot();
 
     return () => {
       abortController.abort();
+      liveBuffer.length = 0;
       clearAllPriceLines();
       void hyperliquidWsManager.unsubscribeCandles();
     };
-  }, [activeCoin, activeInterval, marketDataSource]);
+  }, [activeCoin, activeInterval, marketDataSource, universeLoaded, hasActiveMarket, feedKey]);
 
   // Deterministically synchronize Entry, Liquidation, and Open Order price lines.
-  // Explicitly clears all active lines immediately on coin, timeframe, account, or Demo Mode toggle.
+  // Explicitly clears all active lines immediately on coin, timeframe, account, universe, or Demo Mode toggle.
   useEffect(() => {
     const series = seriesRef.current;
     if (!series) return;
 
     clearAllPriceLines();
 
-    if (!accountAddress || isReadOnlyMainnet) {
+    if (!universeLoaded || !accountAddress || isReadOnlyMainnet) {
       return;
     }
 
@@ -430,6 +574,7 @@ export function CandlestickChart() {
       clearAllPriceLines();
     };
   }, [
+    universeLoaded,
     accountAddress,
     activeCoin,
     activeInterval,
@@ -439,14 +584,24 @@ export function CandlestickChart() {
     isDemoMode,
   ]);
 
-  const showEmptyOverlay = !isLoading && !chartError && loadedBarCount === 0;
+  const effectiveError = !universeLoaded && universeError ? universeError : chartError;
+  const showLoadingOverlay = isLoading && !effectiveError;
+  const showEmptyOverlay = !isLoading && !effectiveError && loadedBarCount === 0;
   const showSparseNote =
     !isLoading &&
-    !chartError &&
+    !effectiveError &&
     loadedBarCount !== null &&
     loadedBarCount > 0 &&
     loadedBarCount < SPARSE_BAR_THRESHOLD &&
     marketDataSource === "testnet";
+
+  const handleRetry = () => {
+    if (!universeLoaded && universeError) {
+      requestUniverseReload();
+      return;
+    }
+    setRetryToken((prev) => prev + 1);
+  };
 
   return (
     <section className="flex min-h-[380px] min-w-0 flex-1 flex-col overflow-hidden bg-[#0b0e14]">
@@ -472,30 +627,36 @@ export function CandlestickChart() {
         </div>
 
         <div className="flex items-center gap-3 text-[11px]">
-          {hoverOhlc ? (
-            <div className="font-mono-num flex items-center gap-2.5 text-[#8a94a6]">
+          {visibleHoverOhlc ? (
+            <div className="font-mono-num flex flex-wrap items-center gap-2.5 text-[#8a94a6]">
+              {visibleHoverOhlc.time ? (
+                <span className="text-[#657084]">
+                  {visibleHoverOhlc.time}
+                  {localTzLabel ? ` ${localTzLabel}` : ""}
+                </span>
+              ) : null}
               <span>
                 O{" "}
                 <strong className="font-medium text-[#eef2f8]">
-                  {formatDisplayNumber(hoverOhlc.o, priceFormat.precision)}
+                  {formatDisplayNumber(visibleHoverOhlc.o, priceFormat.precision)}
                 </strong>
               </span>
               <span>
                 H{" "}
                 <strong className="font-medium text-emerald-400">
-                  {formatDisplayNumber(hoverOhlc.h, priceFormat.precision)}
+                  {formatDisplayNumber(visibleHoverOhlc.h, priceFormat.precision)}
                 </strong>
               </span>
               <span>
                 L{" "}
                 <strong className="font-medium text-rose-400">
-                  {formatDisplayNumber(hoverOhlc.l, priceFormat.precision)}
+                  {formatDisplayNumber(visibleHoverOhlc.l, priceFormat.precision)}
                 </strong>
               </span>
               <span>
                 C{" "}
                 <strong className="font-medium text-[#eef2f8]">
-                  {formatDisplayNumber(hoverOhlc.c, priceFormat.precision)}
+                  {formatDisplayNumber(visibleHoverOhlc.c, priceFormat.precision)}
                 </strong>
               </span>
             </div>
@@ -507,16 +668,17 @@ export function CandlestickChart() {
                 : isReadOnlyMainnet
                   ? "Mainnet Data (View Only)"
                   : "Live Candles"}
+              {localTzLabel ? ` · ${localTzLabel}` : ""}
             </span>
           )}
         </div>
       </div>
 
-      {/* Chart Canvas Container (absolute inset prevents canvas intrinsic width from blocking flex shrink) */}
+      {/* Chart Canvas Container (permanently mounted; overlays sit above without unmounting canvas) */}
       <div className="relative min-h-[340px] min-w-0 flex-1 overflow-hidden">
         <div ref={containerRef} className="absolute inset-0" />
 
-        {isLoading ? (
+        {showLoadingOverlay ? (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[#0b0e14]/70 text-xs text-[#7d8799]">
             Loading {activeCoin}-PERP ({activeInterval}) candles...
           </div>
@@ -571,9 +733,16 @@ export function CandlestickChart() {
           </div>
         ) : null}
 
-        {chartError ? (
-          <div className="absolute inset-x-4 top-4 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-            {chartError}
+        {effectiveError ? (
+          <div className="absolute inset-x-4 top-4 z-10 flex items-center justify-between gap-3 rounded-lg border border-rose-500/35 bg-[#1a0f14]/95 px-3 py-2 text-xs text-rose-200 shadow-lg">
+            <span>{effectiveError}</span>
+            <button
+              type="button"
+              onClick={handleRetry}
+              className="shrink-0 rounded-md border border-rose-400/40 bg-rose-500/20 px-2.5 py-1 text-[11px] font-semibold text-rose-100 transition hover:bg-rose-500/30"
+            >
+              Retry
+            </button>
           </div>
         ) : null}
       </div>

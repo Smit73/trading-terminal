@@ -3,6 +3,7 @@
 import Decimal from "decimal.js";
 import { useMemo, useState } from "react";
 import { useActiveAccountView } from "@/hooks/useActiveAccountView";
+import { formatLocalDateTimeFull, formatLocalFillTime } from "@/lib/hyperliquid/time";
 import { useTradingExecution } from "@/hooks/useTradingExecution";
 import { buildClosePositionPayload } from "@/lib/math/order-builder";
 import { deriveChartPriceFormat, formatDisplayNumber, parseDecimal } from "@/lib/math/precision";
@@ -439,8 +440,11 @@ export function AccountDrawer() {
                 const pxDec = deriveChartPriceFormat(fill.px, szDec).precision;
                 return (
                   <tr key={`${String(fill.tid)}-${fill.hash}`} className="hover:bg-[#101520]">
-                    <td className="font-mono-num px-4 py-2 text-[#8a94a6]">
-                      {new Date(fill.time).toLocaleTimeString()}
+                    <td
+                      className="font-mono-num px-4 py-2 text-[#8a94a6]"
+                      title={formatLocalDateTimeFull(fill.time) || undefined}
+                    >
+                      {formatLocalFillTime(fill.time)}
                     </td>
                     <td className="px-3 py-2 font-semibold text-[#eef2f8]">{fill.coin}-PERP</td>
                     <td className="px-3 py-2">

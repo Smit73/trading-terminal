@@ -24,6 +24,9 @@ function TerminalBootstrap() {
   const { address, isConnected } = useConnection();
   const activeCoin = useMarketStore((s) => s.activeCoin);
   const marketDataSource = useMarketStore((s) => s.marketDataSource);
+  const universeLoaded = useMarketStore((s) => s.universeLoaded);
+  const universeReloadToken = useMarketStore((s) => s.universeReloadToken);
+  const hasActiveMarket = useMarketStore((s) => Boolean(s.byCoin[s.activeCoin]));
   const activeMarket = useMarketStore((s) => s.byCoin[s.activeCoin]);
   const prevAddressRef = useRef<string | null>(null);
 
@@ -106,7 +109,10 @@ function TerminalBootstrap() {
         if (!parsed.success) {
           useMarketStore
             .getState()
-            .setUniverseError("Received unexpected market metadata from Hyperliquid.");
+            .setUniverseError(
+              "Received unexpected market metadata from Hyperliquid.",
+              marketDataSource,
+            );
           return;
         }
 
@@ -119,6 +125,7 @@ function TerminalBootstrap() {
           .getState()
           .setUniverseError(
             err instanceof Error ? err.message : "Failed to load Hyperliquid markets.",
+            marketDataSource,
           );
       }
     }
@@ -132,15 +139,24 @@ function TerminalBootstrap() {
       controller.abort();
       window.clearInterval(timer);
     };
-  }, [marketDataSource]);
+  }, [marketDataSource, universeReloadToken]);
 
-  // Subscribe to active coin L2 book & live asset context streams on the active marketDataSource.
+  // Subscribe to active coin L2 book & live asset context streams once the target universe is ready.
   useEffect(() => {
-    void hyperliquidWsManager.subscribeActiveMarket(activeCoin, marketDataSource);
+    if (!universeLoaded || !hasActiveMarket) {
+      return;
+    }
+    const controller = new AbortController();
+    void hyperliquidWsManager.subscribeActiveMarket(
+      activeCoin,
+      marketDataSource,
+      controller.signal,
+    );
     return () => {
+      controller.abort();
       void hyperliquidWsManager.unsubscribeActiveMarket();
     };
-  }, [activeCoin, marketDataSource]);
+  }, [activeCoin, marketDataSource, universeLoaded, hasActiveMarket]);
 
   // Enforce per-coin `onlyIsolated` and `maxLeverage` whenever active market changes.
   useEffect(() => {

@@ -28,11 +28,15 @@ interface MarketState {
   wsStatus: WsConnectionStatus;
   universeLoaded: boolean;
   universeError: string | null;
+  universeReloadToken: number;
+  /** Monotonic counter incremented on every coin, interval, or data-source transition. */
+  chartSelectionEpoch: number;
   showOrderBook: boolean;
   setMarketDataSource: (source: HyperliquidNetwork) => void;
   setDemoMode: (enabled: boolean) => void;
   setUniverse: (universe: CorePerpUniverse, expectedSource: HyperliquidNetwork) => void;
-  setUniverseError: (error: string) => void;
+  setUniverseError: (error: string, expectedSource?: HyperliquidNetwork) => void;
+  requestUniverseReload: () => void;
   updateAssetCtx: (
     coin: string,
     ctx: ValidatedPerpAssetCtx,
@@ -69,6 +73,8 @@ export const useMarketStore = create<MarketState>((set) => ({
   wsStatus: "connecting",
   universeLoaded: false,
   universeError: null,
+  universeReloadToken: 0,
+  chartSelectionEpoch: 0,
   showOrderBook: true,
 
   setMarketDataSource: (source) =>
@@ -100,6 +106,7 @@ export const useMarketStore = create<MarketState>((set) => ({
         l2Book: null,
         universeLoaded: false,
         universeError: null,
+        chartSelectionEpoch: state.chartSelectionEpoch + 1,
         wsStatus: "connecting",
       };
     }),
@@ -133,6 +140,7 @@ export const useMarketStore = create<MarketState>((set) => ({
         l2Book: null,
         universeLoaded: false,
         universeError: null,
+        chartSelectionEpoch: state.chartSelectionEpoch + 1,
         wsStatus: "connecting",
       };
     }),
@@ -156,7 +164,19 @@ export const useMarketStore = create<MarketState>((set) => ({
       };
     }),
 
-  setUniverseError: (error) => set({ universeError: error }),
+  setUniverseError: (error, expectedSource) =>
+    set((state) => {
+      if (expectedSource && state.marketDataSource !== expectedSource) {
+        return state;
+      }
+      return { universeError: error };
+    }),
+
+  requestUniverseReload: () =>
+    set((state) => ({
+      universeError: null,
+      universeReloadToken: state.universeReloadToken + 1,
+    })),
 
   updateAssetCtx: (coin, ctx, expectedSource) =>
     set((state) => {
@@ -180,9 +200,25 @@ export const useMarketStore = create<MarketState>((set) => ({
     }),
 
   setActiveCoin: (coin) =>
-    set((state) => (state.activeCoin === coin ? state : { activeCoin: coin, l2Book: null })),
+    set((state) =>
+      state.activeCoin === coin
+        ? state
+        : {
+            activeCoin: coin,
+            l2Book: null,
+            chartSelectionEpoch: state.chartSelectionEpoch + 1,
+          },
+    ),
 
-  setActiveInterval: (interval) => set({ activeInterval: interval }),
+  setActiveInterval: (interval) =>
+    set((state) =>
+      state.activeInterval === interval
+        ? state
+        : {
+            activeInterval: interval,
+            chartSelectionEpoch: state.chartSelectionEpoch + 1,
+          },
+    ),
 
   setWsStatus: (wsStatus) => set({ wsStatus }),
 

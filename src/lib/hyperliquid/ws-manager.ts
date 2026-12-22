@@ -32,6 +32,9 @@ class HyperliquidWsManager {
   private activeOpenOrdersSub: ISubscription | null = null;
   private activeFillsSub: ISubscription | null = null;
 
+  private pendingMarketUnsubscribe: Promise<void> = Promise.resolve();
+  private pendingCandleUnsubscribe: Promise<void> = Promise.resolve();
+
   private async safeUnsubscribe(sub: ISubscription | null): Promise<void> {
     if (!sub) return;
     try {
@@ -44,8 +47,15 @@ class HyperliquidWsManager {
   /**
    * Unsubscribes stale `l2Book` and `activeAssetCtx` streams and subscribes to the newly
    * selected core perpetual coin on `source` (`"testnet"` or read-only `"mainnet"`).
+   *
+   * Serializes teardown ahead of re-subscription and propagates `signal` into transport
+   * confirmation promises so rapid ticker/mode switches cannot race or leak subscriptions.
    */
-  async subscribeActiveMarket(coin: string, source: HyperliquidNetwork): Promise<void> {
+  async subscribeActiveMarket(
+    coin: string,
+    source: HyperliquidNetwork,
+    signal?: AbortSignal,
+  ): Promise<void> {
     const generation = ++this.marketGeneration;
 
     const prevL2 = this.activeL2Sub;
@@ -53,8 +63,15 @@ class HyperliquidWsManager {
     this.activeL2Sub = null;
     this.activeCtxSub = null;
 
-    await Promise.all([this.safeUnsubscribe(prevL2), this.safeUnsubscribe(prevCtx)]);
-    if (generation !== this.marketGeneration) {
+    const teardown = this.pendingMarketUnsubscribe.then(() =>
+      Promise.all([this.safeUnsubscribe(prevL2), this.safeUnsubscribe(prevCtx)]).then(
+        () => undefined,
+      ),
+    );
+    this.pendingMarketUnsubscribe = teardown;
+    await teardown;
+
+    if (generation !== this.marketGeneration || signal?.aborted) {
       return;
     }
 
@@ -67,14 +84,15 @@ class HyperliquidWsManager {
         subs.l2Book(
           { coin },
           (raw) => {
-            if (generation !== this.marketGeneration) return;
+            if (generation !== this.marketGeneration || signal?.aborted) return;
             const parsed = l2BookSchema.safeParse(raw);
             if (!parsed.success || parsed.data.coin !== coin) return;
             useMarketStore.getState().setL2Book(parsed.data, source);
           },
           {
+            signal,
             onError: () => {
-              if (generation === this.marketGeneration) {
+              if (generation === this.marketGeneration && !signal?.aborted) {
                 useMarketStore.getState().setWsStatus("reconnecting");
               }
             },
@@ -83,14 +101,15 @@ class HyperliquidWsManager {
         subs.activeAssetCtx(
           { coin },
           (raw) => {
-            if (generation !== this.marketGeneration) return;
+            if (generation !== this.marketGeneration || signal?.aborted) return;
             const parsed = activeAssetCtxEventSchema.safeParse(raw);
             if (!parsed.success || parsed.data.coin !== coin) return;
             useMarketStore.getState().updateAssetCtx(parsed.data.coin, parsed.data.ctx, source);
           },
           {
+            signal,
             onError: () => {
-              if (generation === this.marketGeneration) {
+              if (generation === this.marketGeneration && !signal?.aborted) {
                 useMarketStore.getState().setWsStatus("reconnecting");
               }
             },
@@ -98,7 +117,7 @@ class HyperliquidWsManager {
         ),
       ]);
 
-      if (generation !== this.marketGeneration) {
+      if (generation !== this.marketGeneration || signal?.aborted) {
         await Promise.all([this.safeUnsubscribe(l2Sub), this.safeUnsubscribe(ctxSub)]);
         return;
       }
@@ -107,52 +126,67 @@ class HyperliquidWsManager {
       this.activeCtxSub = ctxSub;
       useMarketStore.getState().setWsStatus("connected");
     } catch {
-      if (generation === this.marketGeneration) {
+      if (generation === this.marketGeneration && !signal?.aborted) {
         useMarketStore.getState().setWsStatus("error");
       }
     }
   }
 
-  /** Unsubscribes active market streams on unmount. */
+  /** Unsubscribes active market streams on unmount or mode/coin switch. */
   async unsubscribeActiveMarket(): Promise<void> {
     this.marketGeneration += 1;
     const prevL2 = this.activeL2Sub;
     const prevCtx = this.activeCtxSub;
     this.activeL2Sub = null;
     this.activeCtxSub = null;
-    await Promise.all([this.safeUnsubscribe(prevL2), this.safeUnsubscribe(prevCtx)]);
+    const teardown = this.pendingMarketUnsubscribe.then(() =>
+      Promise.all([this.safeUnsubscribe(prevL2), this.safeUnsubscribe(prevCtx)]).then(
+        () => undefined,
+      ),
+    );
+    this.pendingMarketUnsubscribe = teardown;
+    await teardown;
   }
 
   /**
    * Subscribes to live candlestick updates for `(coin, interval)` on `source` with strict
-   * generation and symbol/interval checks so stale ticks can never corrupt an active chart.
+   * generation, `AbortSignal`, and symbol/interval checks plus serialized unsubscribe ordering
+   * so rapid ticker/interval/mode switches can never race or corrupt an active chart.
    */
   async subscribeCandles(
     coin: string,
     interval: CandleInterval,
     source: HyperliquidNetwork,
     onCandle: (candle: ValidatedCandle) => void,
+    signal?: AbortSignal,
   ): Promise<void> {
     const generation = ++this.candleGeneration;
     const prevCandle = this.activeCandleSub;
     this.activeCandleSub = null;
 
-    await this.safeUnsubscribe(prevCandle);
-    if (generation !== this.candleGeneration) {
+    const teardown = this.pendingCandleUnsubscribe.then(() => this.safeUnsubscribe(prevCandle));
+    this.pendingCandleUnsubscribe = teardown;
+    await teardown;
+
+    if (generation !== this.candleGeneration || signal?.aborted) {
       return;
     }
 
     try {
       const subs = getSubscriptionClient(source);
-      const sub = await subs.candle({ coin, interval }, (raw) => {
-        if (generation !== this.candleGeneration) return;
-        const parsed = candleSchema.safeParse(raw);
-        if (!parsed.success) return;
-        if (parsed.data.s !== coin || parsed.data.i !== interval) return;
-        onCandle(parsed.data);
-      });
+      const sub = await subs.candle(
+        { coin, interval },
+        (raw) => {
+          if (generation !== this.candleGeneration || signal?.aborted) return;
+          const parsed = candleSchema.safeParse(raw);
+          if (!parsed.success) return;
+          if (parsed.data.s !== coin || parsed.data.i !== interval) return;
+          onCandle(parsed.data);
+        },
+        { signal },
+      );
 
-      if (generation !== this.candleGeneration) {
+      if (generation !== this.candleGeneration || signal?.aborted) {
         await this.safeUnsubscribe(sub);
         return;
       }
@@ -168,7 +202,9 @@ class HyperliquidWsManager {
     this.candleGeneration += 1;
     const prev = this.activeCandleSub;
     this.activeCandleSub = null;
-    await this.safeUnsubscribe(prev);
+    const teardown = this.pendingCandleUnsubscribe.then(() => this.safeUnsubscribe(prev));
+    this.pendingCandleUnsubscribe = teardown;
+    await teardown;
   }
 
   /**
