@@ -4,8 +4,21 @@ import { AppProviders } from "@/components/providers/AppProviders";
 import "./globals.css";
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://trading-terminal-opal-iota.vercel.app"),
   title: "Trading Terminal | Perpetuals Terminal",
   description: "Non-custodial perpetual futures trading (Testnet default).",
+  openGraph: {
+    title: "Trading Terminal | Perpetuals Terminal",
+    description:
+      "Non-custodial perpetual futures trading with live Mainnet data, $10k Paper Demo Mode, and decimal.js precision.",
+    type: "website",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Trading Terminal | Perpetuals Terminal",
+    description:
+      "Non-custodial perpetual futures trading with live Mainnet data, $10k Paper Demo Mode, and decimal.js precision.",
+  },
 };
 
 /**
