@@ -1,8 +1,10 @@
 "use client";
 
 import Decimal from "decimal.js";
+import Image from "next/image";
 import { useState } from "react";
 import { useConnection, useDisconnect } from "wagmi";
+import brandIcon from "@/app/icon.png";
 import { ColumnsIcon, ZapIcon } from "@/components/icons/Icons";
 import { WalletModal } from "@/components/wallet/WalletModal";
 import { getHyperliquidConfig } from "@/lib/hyperliquid/config";
@@ -110,9 +112,14 @@ export function TopBar() {
         <div className="flex flex-wrap items-center gap-2.5">
           {/* Brand + Active Mode Badge */}
           <div className="flex items-center gap-2 pr-0.5">
-            <div className="flex h-6 w-6 items-center justify-center rounded-md bg-emerald-500/15 text-xs font-bold text-emerald-400">
-              T
-            </div>
+            <Image
+              src={brandIcon}
+              alt="Trading Terminal logo"
+              width={24}
+              height={24}
+              priority
+              className="h-6 w-6 rounded-md border border-[#1f2738] object-cover"
+            />
             <span className="text-sm font-semibold tracking-tight text-[#eef2f8]">
               Trading Terminal
             </span>
